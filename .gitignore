@@ -1,0 +1,6 @@
+# Go
+*.exe
+*.prof
+/gateway/gateway
+# Local config and secrets
+.env
