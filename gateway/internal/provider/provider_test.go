@@ -162,3 +162,41 @@ func TestAnthropicStreamErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenAICompleteAndStream(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer k" || r.URL.Path != "/v1/chat/completions" {
+			t.Errorf("bad request %s %v", r.URL.Path, r.Header)
+		}
+		var body struct {
+			Messages []oaMessage `json:"messages"`
+			Stream   bool        `json:"stream"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body.Messages[0].Role != "system" {
+			t.Errorf("system prompt not first: %+v", body.Messages)
+		}
+		if !body.Stream {
+			fmt.Fprint(w, `{"id":"c1","model":"llama","choices":[{"message":{"role":"assistant","content":"yo"},"finish_reason":"content_filter"}],"usage":{"prompt_tokens":3,"completion_tokens":1}}`)
+			return
+		}
+		io.WriteString(w, "data: {\"model\":\"llama\",\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n"+
+			"data: {\"choices\":[{\"delta\":{\"content\":\"b\"},\"finish_reason\":\"stop\"}]}\n\n"+
+			"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":2}}\n\n"+
+			"data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	p := NewOpenAI("o", srv.URL+"/v1", "k", time.Second, 4)
+	got, err := p.Complete(context.Background(), req())
+	if err != nil || got.Text != "yo" || got.StopReason != core.StopRefusal || got.Usage.InputTokens != 3 {
+		t.Fatalf("complete: %+v %v", got, err)
+	}
+	s, err := p.Stream(context.Background(), req())
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, last, err := collect(t, s)
+	if err != nil || text != "ab" || last.StopReason != core.StopEnd || last.Usage.OutputTokens != 2 || last.Model != "llama" {
+		t.Fatalf("stream: %q %+v %v", text, last, err)
+	}
+}
