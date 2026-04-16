@@ -30,6 +30,8 @@ routes:
     targets:
       - {provider: anthropic, model: claude-opus-5-5}
       - {provider: anthropic, model: claude-sonnet-5-5}
+breaker:
+  cooldown: 5s
 `
 
 func TestLoadParsesDurationsAndDefaults(t *testing.T) {
@@ -41,6 +43,12 @@ func TestLoadParsesDurationsAndDefaults(t *testing.T) {
 	p := cfg.Providers["anthropic"]
 	if p.Timeout != 45*time.Second || p.BaseURL != "https://api.anthropic.com" || p.Key() != "secret" {
 		t.Fatalf("provider = %+v", p)
+	}
+	if cfg.Breaker.Cooldown != 5*time.Second {
+		t.Fatalf("durations not parsed: %+v", cfg.Breaker)
+	}
+	if cfg.Breaker.FailureThreshold != 5 {
+		t.Fatalf("defaults not applied: %+v", cfg.Breaker)
 	}
 }
 

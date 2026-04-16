@@ -16,6 +16,7 @@ type Config struct {
 	Listen    string              `yaml:"listen"`
 	Providers map[string]Provider `yaml:"providers"`
 	Routes    []Route             `yaml:"routes"`
+	Breaker   Breaker             `yaml:"breaker"`
 }
 
 // Provider describes one upstream.
@@ -50,6 +51,12 @@ type Route struct {
 	Targets []Target `yaml:"targets"`
 }
 
+// Breaker configures the per-target circuit breaker.
+type Breaker struct {
+	FailureThreshold int           `yaml:"failure_threshold"`
+	Cooldown         time.Duration `yaml:"cooldown"`
+}
+
 // Load reads the YAML file at path (if non-empty), applies defaults and environment
 // overrides, and validates the result.
 func Load(path string) (*Config, error) {
@@ -80,6 +87,12 @@ func (c *Config) applyEnv() {
 func (c *Config) applyDefaults() {
 	if c.Listen == "" {
 		c.Listen = ":8080"
+	}
+	if c.Breaker.FailureThreshold == 0 {
+		c.Breaker.FailureThreshold = 5
+	}
+	if c.Breaker.Cooldown == 0 {
+		c.Breaker.Cooldown = 30 * time.Second
 	}
 	for name, p := range c.Providers {
 		if p.Timeout == 0 {
