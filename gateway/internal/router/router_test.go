@@ -151,6 +151,49 @@ func TestUnknownAlias(t *testing.T) {
 	}
 }
 
+func TestStreamFailsOverBeforeFirstChunk(t *testing.T) {
+	a := &fake{name: "a", chunks: []core.Chunk{{Text: "never"}}, streamErrAt: 0}
+	b := &fake{name: "b", chunks: []core.Chunk{{Text: "he"}, {Text: "llo"}, {Done: true, StopReason: core.StopEnd}}, streamErrAt: -1}
+	s, res, err := build(t, 5, a, b).Stream(context.Background(), "smart", &core.Request{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var text string
+	for {
+		c, err := s.Next(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		text += c.Text
+		if c.Done {
+			break
+		}
+	}
+	if text != "hello" || res.Failovers != 1 {
+		t.Fatalf("text=%q res=%+v", text, res)
+	}
+}
+
+func TestMidStreamErrorReachesClient(t *testing.T) {
+	a := &fake{name: "a", chunks: []core.Chunk{{Text: "par"}, {Text: "tial"}}, streamErrAt: 1}
+	b := &fake{name: "b", streamErrAt: -1}
+	s, _, err := build(t, 1, a, b).Stream(context.Background(), "smart", &core.Request{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := s.Next(context.Background()); c.Text != "par" {
+		t.Fatalf("first chunk = %+v", c)
+	}
+	if _, err := s.Next(context.Background()); !core.IsRetryable(err) {
+		t.Fatalf("err = %v", err)
+	}
+	s.Close()
+	if b.calls.Load() != 0 {
+		t.Fatal("must not fail over after bytes were sent")
+	}
+}
+
 func TestBreakerHalfOpenProbe(t *testing.T) {
 	now := time.Unix(0, 0)
 	b := NewBreaker(1, time.Second, nil)

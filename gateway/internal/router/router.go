@@ -7,7 +7,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"sort"
+	"sync"
 	"time"
 
 	"sluice/gateway/internal/config"
@@ -181,4 +183,96 @@ func (r *Router) Complete(ctx context.Context, alias string, req *core.Request) 
 	}
 	res.Failovers = max(res.Attempts-1, 0)
 	return nil, res, &NoHealthyTargetError{Alias: alias, Errors: errs}
+}
+
+// Stream serves a streaming request. Failover is possible until the first chunk has
+// been received: the returned stream has already read it, so nothing has reached the
+// client before a target is committed to.
+func (r *Router) Stream(ctx context.Context, alias string, req *core.Request) (core.Stream, Result, error) {
+	route, ok := r.routes[alias]
+	if !ok {
+		return nil, Result{}, ErrUnknownModel
+	}
+	var res Result
+	var errs []error
+	for _, t := range route.Targets {
+		if !t.breaker.Allow() {
+			continue
+		}
+		res.Attempts++
+		start := time.Now()
+		tr := req.Clone()
+		tr.Model = t.Model
+		tr.Stream = true
+		s, err := t.Provider.Stream(ctx, tr)
+		var first core.Chunk
+		if err == nil {
+			first, err = s.Next(ctx)
+			if err != nil {
+				s.Close()
+			}
+		}
+		if err == nil {
+			r.observe(t, start, "ok")
+			res.Target = t
+			res.Failovers = res.Attempts - 1
+			return &committedStream{inner: s, first: &first, target: t}, res, nil
+		}
+		next := judge(ctx, t, err)
+		r.observe(t, start, "error")
+		if !next {
+			return nil, res, err
+		}
+		errs = append(errs, err)
+	}
+	res.Failovers = max(res.Attempts-1, 0)
+	return nil, res, &NoHealthyTargetError{Alias: alias, Errors: errs}
+}
+
+// committedStream replays the first chunk and then reads the rest. Its breaker is
+// told the outcome when the stream ends.
+type committedStream struct {
+	inner  core.Stream
+	first  *core.Chunk
+	target *Target
+	once   sync.Once
+	judged bool
+}
+
+func (c *committedStream) finish(ok bool) {
+	c.once.Do(func() {
+		c.judged = true
+		if ok {
+			c.target.breaker.Success()
+		} else {
+			c.target.breaker.Failure()
+		}
+	})
+}
+
+func (c *committedStream) Next(ctx context.Context) (core.Chunk, error) {
+	if c.first != nil {
+		ch := *c.first
+		c.first = nil
+		if ch.Done {
+			c.finish(true)
+		}
+		return ch, nil
+	}
+	ch, err := c.inner.Next(ctx)
+	switch {
+	case err == nil && ch.Done:
+		c.finish(true)
+	case err != nil && err != io.EOF && ctx.Err() == nil && core.IsRetryable(err):
+		c.finish(false)
+	}
+	return ch, err
+}
+
+func (c *committedStream) Close() error {
+	if !c.judged {
+		// Closed early (client went away): release a half-open probe slot.
+		c.target.breaker.Release()
+	}
+	return c.inner.Close()
 }
