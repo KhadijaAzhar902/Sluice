@@ -1,0 +1,241 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"sluice/gateway/internal/auth"
+	"sluice/gateway/internal/config"
+	"sluice/gateway/internal/metrics"
+	"sluice/gateway/internal/mockllm"
+	"sluice/gateway/internal/usage"
+)
+
+type memKeys map[string]*auth.Key
+
+func (m memKeys) Lookup(_ context.Context, hash string) (*auth.Key, error) {
+	if k, ok := m[hash]; ok {
+		return k, nil
+	}
+	return nil, auth.ErrNotFound
+}
+
+type sink struct {
+	mu     sync.Mutex
+	events []usage.Event
+}
+
+func (s *sink) Publish(e usage.Event)       { s.mu.Lock(); s.events = append(s.events, e); s.mu.Unlock() }
+func (s *sink) Close(context.Context) error { return nil }
+func (s *sink) last() usage.Event {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.events[len(s.events)-1]
+}
+
+type env struct {
+	t         *testing.T
+	gw        *httptest.Server
+	primary   *mockllm.Handler
+	secondary *mockllm.Handler
+	usage     *sink
+	keys      memKeys
+}
+
+const (
+	goodKey  = "sk-sluice-good"
+	limitKey = "sk-sluice-limited"
+)
+
+func newEnv(t *testing.T, primaryOpts mockllm.Options) *env {
+	t.Helper()
+	e := &env{t: t, primary: mockllm.New(primaryOpts), secondary: mockllm.New(mockllm.Options{Words: 5, Name: "backup"}), usage: &sink{}}
+	up1 := httptest.NewServer(e.primary)
+	up2 := httptest.NewServer(e.secondary)
+	t.Cleanup(up1.Close)
+	t.Cleanup(up2.Close)
+
+	cfg := &config.Config{
+		Providers: map[string]config.Provider{
+			"main":   {Type: "anthropic", BaseURL: up1.URL, APIKey: "k", Timeout: 5 * time.Second, MaxIdleConns: 8},
+			"backup": {Type: "anthropic", BaseURL: up2.URL, APIKey: "k", Timeout: 5 * time.Second, MaxIdleConns: 8},
+		},
+		Routes: []config.Route{
+			{Alias: "smart", Targets: []config.Target{{Provider: "main", Model: "claude-opus-5-5"}, {Provider: "backup", Model: "claude-sonnet-5-5"}}},
+			{Alias: "solo", Targets: []config.Target{{Provider: "main", Model: "claude-opus-5-5"}}},
+		},
+		Limits:  config.Limits{MaxBodyBytes: 1 << 20, MaxOutputTokens: 8000},
+		Breaker: config.Breaker{FailureThreshold: 100, Cooldown: time.Second},
+	}
+	m := metrics.New()
+	st, err := BuildState(cfg, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.keys = memKeys{
+		auth.Hash(goodKey):         {ID: "k-good", TenantID: "acme"},
+		auth.Hash(limitKey):        {ID: "k-lim", TenantID: "acme", AllowedModels: []string{"smart"}},
+		auth.Hash("sk-sluice-off"): {ID: "k-off", TenantID: "acme", Disabled: true},
+	}
+	srv := New(st, Deps{
+		Keys: e.keys, Usage: e.usage, Metrics: m,
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	e.gw = httptest.NewServer(srv.Handler())
+	t.Cleanup(e.gw.Close)
+	return e
+}
+
+func (e *env) post(key, body string, headers ...string) *http.Response {
+	e.t.Helper()
+	req, _ := http.NewRequest(http.MethodPost, e.gw.URL+"/v1/chat/completions", strings.NewReader(body))
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	for i := 0; i+1 < len(headers); i += 2 {
+		req.Header.Set(headers[i], headers[i+1])
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.t.Cleanup(func() { resp.Body.Close() })
+	return resp
+}
+
+func decode(t *testing.T, resp *http.Response) map[string]any {
+	t.Helper()
+	var out map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func chat(model, text string, extra ...string) string {
+	b, _ := json.Marshal(text)
+	return `{"model":"` + model + `","messages":[{"role":"system","content":"be brief"},{"role":"user","content":` + string(b) + `}]` + strings.Join(extra, "") + `}`
+}
+
+func TestCompletionHappyPath(t *testing.T) {
+	e := newEnv(t, mockllm.Options{Words: 6})
+	resp := e.post(goodKey, chat("smart", "hello there"))
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if resp.Header.Get("X-Sluice-Provider") != "main" || resp.Header.Get("X-Sluice-Failovers") != "0" || resp.Header.Get("X-Request-Id") == "" {
+		t.Fatalf("headers %v", resp.Header)
+	}
+	body := decode(t, resp)
+	choice := body["choices"].([]any)[0].(map[string]any)
+	msg := choice["message"].(map[string]any)
+	if body["object"] != "chat.completion" || body["model"] != "smart" || choice["finish_reason"] != "stop" || len(strings.Fields(msg["content"].(string))) != 6 {
+		t.Fatalf("body %v", body)
+	}
+	ev := e.usage.last()
+	if ev.Status != 200 || ev.TenantID != "acme" || ev.Provider != "main" || ev.Model != "claude-opus-5-5" || ev.OutputTokens != 6 {
+		t.Fatalf("usage event %+v", ev)
+	}
+}
+
+func TestAuthErrors(t *testing.T) {
+	e := newEnv(t, mockllm.Options{})
+	for key, code := range map[string]string{"": "missing_api_key", "sk-sluice-wrong": "invalid_api_key", "sk-sluice-off": "invalid_api_key"} {
+		resp := e.post(key, chat("smart", "hi"))
+		body := decode(t, resp)
+		if resp.StatusCode != 401 || body["error"].(map[string]any)["code"] != code {
+			t.Errorf("key %q: %d %v", key, resp.StatusCode, body)
+		}
+	}
+	if e.primary.Calls.Load() != 0 {
+		t.Fatal("unauthenticated request reached the upstream")
+	}
+}
+
+func TestRequestValidation(t *testing.T) {
+	e := newEnv(t, mockllm.Options{})
+	cases := map[string]struct {
+		body   string
+		key    string
+		status int
+	}{
+		"unknown model":   {chat("nope", "hi"), goodKey, 404},
+		"not allowed":     {chat("solo", "hi"), limitKey, 403},
+		"bad json":        {`{"model":`, goodKey, 400},
+		"no messages":     {`{"model":"smart","messages":[]}`, goodKey, 400},
+		"image part":      {`{"model":"smart","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"x"}}]}]}`, goodKey, 400},
+		"too many tokens": {chat("smart", "hi", `,"max_tokens":99999`), goodKey, 400},
+		"bad role":        {`{"model":"smart","messages":[{"role":"tool","content":"x"}]}`, goodKey, 400},
+	}
+	for name, c := range cases {
+		if resp := e.post(c.key, c.body); resp.StatusCode != c.status {
+			t.Errorf("%s: status %d, want %d", name, resp.StatusCode, c.status)
+		}
+	}
+	if e.primary.Calls.Load() != 0 {
+		t.Fatal("invalid request reached the upstream")
+	}
+}
+
+func TestFailoverOnUpstreamOutage(t *testing.T) {
+	e := newEnv(t, mockllm.Options{ErrorRate: 1})
+	resp := e.post(goodKey, chat("smart", "hi"))
+	if resp.StatusCode != 200 || resp.Header.Get("X-Sluice-Provider") != "backup" || resp.Header.Get("X-Sluice-Failovers") != "1" {
+		t.Fatalf("status %d headers %v", resp.StatusCode, resp.Header)
+	}
+	if ev := e.usage.last(); ev.Failovers != 1 || ev.Model != "claude-sonnet-5-5" {
+		t.Fatalf("event %+v", ev)
+	}
+	// A route with no other target reports the outage.
+	if resp := e.post(goodKey, chat("solo", "hi")); resp.StatusCode != 503 {
+		t.Fatalf("solo route: %d", resp.StatusCode)
+	}
+}
+
+func TestRefusalIsNotFailedOver(t *testing.T) {
+	e := newEnv(t, mockllm.Options{})
+	resp := e.post(goodKey, chat("smart", "[[refuse]] please"))
+	body := decode(t, resp)
+	choice := body["choices"].([]any)[0].(map[string]any)
+	if resp.StatusCode != 200 || choice["finish_reason"] != "content_filter" {
+		t.Fatalf("%d %v", resp.StatusCode, body)
+	}
+	if e.secondary.Calls.Load() != 0 {
+		t.Fatal("refusal was retried on another model")
+	}
+}
+
+func TestModelsHealthAndMetrics(t *testing.T) {
+	e := newEnv(t, mockllm.Options{})
+	req, _ := http.NewRequest(http.MethodGet, e.gw.URL+"/v1/models", nil)
+	req.Header.Set("Authorization", "Bearer "+limitKey)
+	resp, _ := http.DefaultClient.Do(req)
+	body := decode(t, resp)
+	if data := body["data"].([]any); len(data) != 1 || data[0].(map[string]any)["id"] != "smart" {
+		t.Fatalf("models %v", body)
+	}
+	for _, path := range []string{"/healthz"} {
+		r, _ := http.Get(e.gw.URL + path)
+		if r.StatusCode != 200 {
+			t.Fatalf("%s: %d", path, r.StatusCode)
+		}
+		r.Body.Close()
+	}
+	e.post(goodKey, chat("smart", "hi"))
+	r, _ := http.Get(e.gw.URL + "/metrics")
+	raw, _ := io.ReadAll(r.Body)
+	r.Body.Close()
+	for _, want := range []string{`sluice_requests_total{route="smart",status="200"} 1`, "sluice_upstream_duration_seconds", "sluice_breaker_state"} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("metrics missing %q", want)
+		}
+	}
+}

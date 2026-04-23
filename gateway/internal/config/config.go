@@ -16,6 +16,7 @@ type Config struct {
 	Listen    string              `yaml:"listen"`
 	Providers map[string]Provider `yaml:"providers"`
 	Routes    []Route             `yaml:"routes"`
+	Limits    Limits              `yaml:"limits"`
 	Breaker   Breaker             `yaml:"breaker"`
 }
 
@@ -49,6 +50,12 @@ type Target struct {
 type Route struct {
 	Alias   string   `yaml:"alias"`
 	Targets []Target `yaml:"targets"`
+}
+
+// Limits bound the size of requests.
+type Limits struct {
+	MaxBodyBytes    int64 `yaml:"max_body_bytes"`
+	MaxOutputTokens int   `yaml:"max_output_tokens"`
 }
 
 // Breaker configures the per-target circuit breaker.
@@ -87,6 +94,12 @@ func (c *Config) applyEnv() {
 func (c *Config) applyDefaults() {
 	if c.Listen == "" {
 		c.Listen = ":8080"
+	}
+	if c.Limits.MaxBodyBytes == 0 {
+		c.Limits.MaxBodyBytes = 4 << 20
+	}
+	if c.Limits.MaxOutputTokens == 0 {
+		c.Limits.MaxOutputTokens = 16_000
 	}
 	if c.Breaker.FailureThreshold == 0 {
 		c.Breaker.FailureThreshold = 5
