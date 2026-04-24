@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"io"
@@ -146,6 +147,66 @@ func TestCompletionHappyPath(t *testing.T) {
 	}
 }
 
+type sseLine struct {
+	raw  string
+	data map[string]any
+}
+
+func readSSE(t *testing.T, r io.Reader) []sseLine {
+	t.Helper()
+	var out []sseLine
+	sc := bufio.NewScanner(r)
+	for sc.Scan() {
+		line := sc.Text()
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		raw := strings.TrimPrefix(line, "data: ")
+		l := sseLine{raw: raw}
+		if raw != "[DONE]" {
+			json.Unmarshal([]byte(raw), &l.data)
+		}
+		out = append(out, l)
+	}
+	return out
+}
+
+func TestStreamingTranslatesToOpenAIChunks(t *testing.T) {
+	e := newEnv(t, mockllm.Options{Words: 5})
+	resp := e.post(goodKey, chat("smart", "stream please", `,"stream":true,"stream_options":{"include_usage":true}`))
+	if resp.StatusCode != 200 || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("status %d %v", resp.StatusCode, resp.Header)
+	}
+	lines := readSSE(t, resp.Body)
+	if lines[len(lines)-1].raw != "[DONE]" {
+		t.Fatalf("stream did not end with [DONE]: %v", lines[len(lines)-1])
+	}
+	var text, finish string
+	var usageSeen bool
+	for _, l := range lines[:len(lines)-1] {
+		if l.data["object"] != "chat.completion.chunk" {
+			t.Fatalf("bad chunk %s", l.raw)
+		}
+		if u, ok := l.data["usage"].(map[string]any); ok {
+			usageSeen = u["completion_tokens"].(float64) == 5
+			continue
+		}
+		ch := l.data["choices"].([]any)[0].(map[string]any)
+		if d, ok := ch["delta"].(map[string]any)["content"].(string); ok {
+			text += d
+		}
+		if f, ok := ch["finish_reason"].(string); ok {
+			finish = f
+		}
+	}
+	if len(strings.Fields(text)) != 5 || finish != "stop" || !usageSeen {
+		t.Fatalf("text=%q finish=%q usage=%v", text, finish, usageSeen)
+	}
+	if ev := e.usage.last(); !ev.Stream || ev.OutputTokens != 5 {
+		t.Fatalf("event %+v", ev)
+	}
+}
+
 func TestAuthErrors(t *testing.T) {
 	e := newEnv(t, mockllm.Options{})
 	for key, code := range map[string]string{"": "missing_api_key", "sk-sluice-wrong": "invalid_api_key", "sk-sluice-off": "invalid_api_key"} {
@@ -210,6 +271,24 @@ func TestRefusalIsNotFailedOver(t *testing.T) {
 	}
 	if e.secondary.Calls.Load() != 0 {
 		t.Fatal("refusal was retried on another model")
+	}
+}
+
+func TestStreamCutMidwayReportsError(t *testing.T) {
+	e := newEnv(t, mockllm.Options{Words: 10})
+	resp := e.post(goodKey, chat("solo", "[[cut]]", `,"stream":true`))
+	lines := readSSE(t, resp.Body)
+	var sawErr bool
+	for _, l := range lines {
+		if _, ok := l.data["error"]; ok {
+			sawErr = true
+		}
+	}
+	if !sawErr || lines[len(lines)-1].raw != "[DONE]" {
+		t.Fatalf("lines: %v", lines)
+	}
+	if ev := e.usage.last(); ev.Status != 502 {
+		t.Fatalf("event %+v", ev)
 	}
 }
 

@@ -65,6 +65,10 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	c.route = route
 
+	if req.Stream {
+		s.stream(w, r.Context(), c, st, req, body.StreamOptions != nil && body.StreamOptions.IncludeUsage)
+		return
+	}
 	resp, res, err := st.Router.Complete(r.Context(), route.Alias, req)
 	s.noteResult(w, c, res)
 	if err != nil {
@@ -103,6 +107,116 @@ func (s *Server) noteResult(w http.ResponseWriter, c *call, res router.Result) {
 		w.Header().Set("X-Sluice-Model", c.ev.Model)
 	}
 	w.Header().Set("X-Sluice-Failovers", strconv.Itoa(res.Failovers))
+}
+
+// sse writes OpenAI-style chunks.
+type sse struct {
+	w       http.ResponseWriter
+	rc      *http.ResponseController
+	id      string
+	model   string
+	created int64
+	started bool
+}
+
+func newSSE(w http.ResponseWriter, id, model string) *sse {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	return &sse{w: w, rc: http.NewResponseController(w), id: "chatcmpl-" + id, model: model, created: time.Now().Unix()}
+}
+
+func (s *sse) send(v any) error {
+	raw, _ := json.Marshal(v)
+	if _, err := fmt.Fprintf(s.w, "data: %s\n\n", raw); err != nil {
+		return err
+	}
+	return s.rc.Flush()
+}
+
+func (s *sse) chunk() chatChunk {
+	return chatChunk{ID: s.id, Object: "chat.completion.chunk", Created: s.created, Model: s.model, Choices: []chunkChoice{{}}}
+}
+
+func (s *sse) delta(text string) error {
+	c := s.chunk()
+	if !s.started {
+		c.Choices[0].Delta.Role = "assistant"
+		s.started = true
+	}
+	if text == "" && c.Choices[0].Delta.Role == "" {
+		return nil
+	}
+	c.Choices[0].Delta.Content = text
+	return s.send(c)
+}
+
+func (s *sse) end(stop core.StopReason, u core.Usage, includeUsage bool) {
+	if !s.started {
+		s.delta("")
+	}
+	c := s.chunk()
+	fr := finishReason(stop)
+	c.Choices[0].FinishReason = &fr
+	s.send(c)
+	if includeUsage {
+		uj := toUsage(u)
+		s.send(chatChunk{ID: s.id, Object: "chat.completion.chunk", Created: s.created, Model: s.model, Choices: []chunkChoice{}, Usage: &uj})
+	}
+	fmt.Fprint(s.w, "data: [DONE]\n\n")
+	s.rc.Flush()
+}
+
+func (s *sse) fail(msg string) {
+	var e apiError
+	e.Error.Message, e.Error.Type, e.Error.Code = msg, "upstream_error", "stream_interrupted"
+	s.send(e)
+	fmt.Fprint(s.w, "data: [DONE]\n\n")
+	s.rc.Flush()
+}
+
+func (s *Server) stream(w http.ResponseWriter, ctx context.Context, c *call, st *State, req *core.Request, includeUsage bool) {
+	c.ev.Stream = true
+	upstream, res, err := st.Router.Stream(ctx, c.route.Alias, req)
+	s.noteResult(w, c, res)
+	if err != nil {
+		s.upstreamFailed(w, c, err)
+		return
+	}
+	defer upstream.Close()
+	out := newSSE(w, c.ev.RequestID, c.route.Alias)
+	first := true
+	for {
+		ch, err := upstream.Next(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				s.finish(c, st, 499, core.Usage{}, "", "") // client closed the connection
+				return
+			}
+			s.Log.Warn("stream interrupted", "request_id", c.ev.RequestID, "err", err)
+			out.fail("the upstream stream was interrupted")
+			c.ev.Error = err.Error()
+			s.finish(c, st, http.StatusBadGateway, core.Usage{}, "", "")
+			return
+		}
+		if first {
+			c.ev.TTFTMS = time.Since(c.start).Milliseconds()
+			s.Metrics.TTFB.WithLabelValues(c.route.Alias).Observe(time.Since(c.start).Seconds())
+			first = false
+		}
+		if ch.Text != "" {
+			if err := out.delta(ch.Text); err != nil {
+				s.finish(c, st, 499, core.Usage{}, "", "")
+				return
+			}
+		}
+		if ch.Done {
+			out.end(ch.StopReason, ch.Usage, includeUsage)
+			s.finish(c, st, http.StatusOK, ch.Usage, ch.StopReason, ch.Model)
+			return
+		}
+	}
 }
 
 // upstreamFailed maps a routing error to a client response.
