@@ -1,0 +1,92 @@
+// Command gateway runs the Sluice gateway.
+//
+// Configuration comes from the YAML file named by -config or SLUICE_CONFIG, with
+// environment overrides (SLUICE_LISTEN, SLUICE_REDIS_URL, SLUICE_KEYS_FILE). Keys come
+// from a keys file.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"sluice/gateway/internal/auth"
+	"sluice/gateway/internal/config"
+	"sluice/gateway/internal/metrics"
+	"sluice/gateway/internal/server"
+)
+
+// version is set at build time with -ldflags "-X main.version=...".
+var version = "dev"
+
+func main() {
+	if err := run(); err != nil {
+		slog.Error("gateway stopped", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	configPath := flag.String("config", os.Getenv("SLUICE_CONFIG"), "path to the YAML config file")
+	showVersion := flag.Bool("version", false, "print the version and exit")
+	flag.Parse()
+	if *showVersion {
+		fmt.Println(version)
+		return nil
+	}
+	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	slog.SetDefault(log)
+
+	cfg, err := config.Load(*configPath)
+	if err != nil {
+		return err
+	}
+	m := metrics.New()
+	st, err := server.BuildState(cfg, m)
+	if err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	keys, err := auth.LoadStatic(cfg.KeysFile)
+	if err != nil {
+		return err
+	}
+
+	deps := server.Deps{Keys: keys, Metrics: m, Log: log}
+
+	srv := server.New(st, deps)
+
+	httpSrv := &http.Server{
+		Addr:              cfg.Listen,
+		Handler:           srv.Handler(),
+		ReadHeaderTimeout: cfg.Server.ReadHeaderTimeout,
+		IdleTimeout:       120 * time.Second,
+	}
+	errc := make(chan error, 1)
+	go func() {
+		log.Info("gateway listening", "addr", cfg.Listen, "version", version, "routes", st.Router.Aliases())
+		errc <- httpSrv.ListenAndServe()
+	}()
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+	}
+	log.Info("shutting down: draining in-flight requests", "timeout", cfg.Server.ShutdownTimeout)
+	sctx, cancel := context.WithTimeout(context.Background(), cfg.Server.ShutdownTimeout)
+	defer cancel()
+	if err := httpSrv.Shutdown(sctx); err != nil && !errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return nil
+}

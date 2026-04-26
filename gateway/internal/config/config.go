@@ -14,10 +14,12 @@ import (
 // Config is the whole gateway configuration.
 type Config struct {
 	Listen    string              `yaml:"listen"`
+	KeysFile  string              `yaml:"keys_file"`
 	Providers map[string]Provider `yaml:"providers"`
 	Routes    []Route             `yaml:"routes"`
 	Limits    Limits              `yaml:"limits"`
 	Breaker   Breaker             `yaml:"breaker"`
+	Server    Server              `yaml:"server"`
 }
 
 // Provider describes one upstream.
@@ -64,6 +66,12 @@ type Breaker struct {
 	Cooldown         time.Duration `yaml:"cooldown"`
 }
 
+// Server holds HTTP server timeouts.
+type Server struct {
+	ReadHeaderTimeout time.Duration `yaml:"read_header_timeout"`
+	ShutdownTimeout   time.Duration `yaml:"shutdown_timeout"`
+}
+
 // Load reads the YAML file at path (if non-empty), applies defaults and environment
 // overrides, and validates the result.
 func Load(path string) (*Config, error) {
@@ -89,6 +97,9 @@ func (c *Config) applyEnv() {
 	if v := os.Getenv("SLUICE_LISTEN"); v != "" {
 		c.Listen = v
 	}
+	if v := os.Getenv("SLUICE_KEYS_FILE"); v != "" {
+		c.KeysFile = v
+	}
 }
 
 func (c *Config) applyDefaults() {
@@ -106,6 +117,12 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Breaker.Cooldown == 0 {
 		c.Breaker.Cooldown = 30 * time.Second
+	}
+	if c.Server.ReadHeaderTimeout == 0 {
+		c.Server.ReadHeaderTimeout = 10 * time.Second
+	}
+	if c.Server.ShutdownTimeout == 0 {
+		c.Server.ShutdownTimeout = 30 * time.Second
 	}
 	for name, p := range c.Providers {
 		if p.Timeout == 0 {
