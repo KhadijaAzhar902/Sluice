@@ -1,0 +1,40 @@
+# Example gateway configuration.
+listen: ":8080"
+
+providers:
+  anthropic:
+    type: anthropic
+    base_url: https://api.anthropic.com
+    api_key_env: ANTHROPIC_API_KEY
+    timeout: 300s
+  mock:
+    # The bundled fake upstream: no key, no cost. Used for demos and load tests.
+    type: anthropic
+    base_url: http://localhost:9090
+    api_key: mock
+    timeout: 60s
+    max_idle_conns: 1024
+  # Any OpenAI-compatible server works too, for example a local model:
+  # local:
+  #   type: openai
+  #   base_url: http://host.docker.internal:11434/v1
+
+routes:
+  - alias: smart
+    targets:
+      - {provider: anthropic, model: claude-opus-5-5}
+      - {provider: anthropic, model: claude-sonnet-5-5}   # used only if Opus fails technically
+  - alias: fast
+    targets:
+      - {provider: anthropic, model: claude-sonnet-5-5}
+      - {provider: anthropic, model: claude-haiku-5-5}
+  - alias: mock
+    targets:
+      - {provider: mock, model: mock-large}
+
+limits:
+  max_output_tokens: 32000
+
+breaker:
+  failure_threshold: 5
+  cooldown: 30s
