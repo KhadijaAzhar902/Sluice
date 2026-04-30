@@ -75,6 +75,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		s.upstreamFailed(w, c, err)
 		return
 	}
+	w.Header().Set("X-Sluice-Cost-Micros", strconv.FormatInt(st.Config.Cost(c.ev.Model, resp.Usage.InputTokens, resp.Usage.OutputTokens), 10))
 	writeJSON(w, http.StatusOK, completion(c.ev.RequestID, route.Alias, resp))
 	s.finish(c, st, http.StatusOK, resp.Usage, resp.StopReason, resp.Model)
 }
@@ -259,6 +260,9 @@ func (s *Server) finish(c *call, st *State, status int, u core.Usage, stop core.
 	if model != "" && c.ev.Model == "" {
 		c.ev.Model = model
 	}
+	if c.ev.Model != "" {
+		c.ev.CostMicros = st.Config.Cost(c.ev.Model, u.InputTokens, u.OutputTokens)
+	}
 	c.ev.LatencyMS = time.Since(c.start).Milliseconds()
 	route := c.ev.Route
 	if c.route == nil {
@@ -269,6 +273,7 @@ func (s *Server) finish(c *call, st *State, status int, u core.Usage, stop core.
 	if u.InputTokens+u.OutputTokens > 0 {
 		s.Metrics.Tokens.WithLabelValues(route, "input").Add(float64(u.InputTokens))
 		s.Metrics.Tokens.WithLabelValues(route, "output").Add(float64(u.OutputTokens))
+		s.Metrics.CostMicros.WithLabelValues(route).Add(float64(c.ev.CostMicros))
 	}
 	if c.key != nil {
 		s.Usage.Publish(c.ev)

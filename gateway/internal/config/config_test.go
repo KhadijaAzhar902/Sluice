@@ -30,6 +30,8 @@ routes:
     targets:
       - {provider: anthropic, model: claude-opus-5-5}
       - {provider: anthropic, model: claude-sonnet-5-5}
+prices:
+  claude-opus-5-5: {input: 4, output: 20}
 breaker:
   cooldown: 5s
 `
@@ -80,5 +82,16 @@ routes:
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not mention %q", err, want)
 		}
+	}
+}
+
+func TestCostIsMicroDollars(t *testing.T) {
+	cfg := &Config{Prices: map[string]Price{"m": {Input: 4, Output: 20}}}
+	// 1000 in * $4/M = $0.004 = 4000 micro; 500 out * $20/M = $0.01 = 10000 micro.
+	if got := cfg.Cost("m", 1000, 500); got != 14000 {
+		t.Fatalf("cost = %d", got)
+	}
+	if cfg.Cost("unknown", 10, 10) != 0 {
+		t.Fatal("unknown model should cost zero")
 	}
 }

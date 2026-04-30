@@ -73,6 +73,7 @@ func newEnv(t *testing.T, primaryOpts mockllm.Options) *env {
 			{Alias: "smart", Targets: []config.Target{{Provider: "main", Model: "claude-opus-5-5"}, {Provider: "backup", Model: "claude-sonnet-5-5"}}},
 			{Alias: "solo", Targets: []config.Target{{Provider: "main", Model: "claude-opus-5-5"}}},
 		},
+		Prices:  map[string]config.Price{"claude-opus-5-5": {Input: 4, Output: 20}, "claude-sonnet-5-5": {Input: 2, Output: 10}},
 		Limits:  config.Limits{MaxBodyBytes: 1 << 20, MaxOutputTokens: 8000},
 		Breaker: config.Breaker{FailureThreshold: 100, Cooldown: time.Second},
 	}
@@ -132,7 +133,8 @@ func TestCompletionHappyPath(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
-	if resp.Header.Get("X-Sluice-Provider") != "main" || resp.Header.Get("X-Sluice-Failovers") != "0" || resp.Header.Get("X-Request-Id") == "" {
+	if resp.Header.Get("X-Sluice-Provider") != "main" || resp.Header.Get("X-Sluice-Failovers") != "0" || resp.Header.Get("X-Request-Id") == "" ||
+		resp.Header.Get("X-Sluice-Cost-Micros") == "0" {
 		t.Fatalf("headers %v", resp.Header)
 	}
 	body := decode(t, resp)
@@ -142,7 +144,7 @@ func TestCompletionHappyPath(t *testing.T) {
 		t.Fatalf("body %v", body)
 	}
 	ev := e.usage.last()
-	if ev.Status != 200 || ev.TenantID != "acme" || ev.Provider != "main" || ev.Model != "claude-opus-5-5" || ev.OutputTokens != 6 {
+	if ev.Status != 200 || ev.TenantID != "acme" || ev.Provider != "main" || ev.Model != "claude-opus-5-5" || ev.OutputTokens != 6 || ev.CostMicros == 0 {
 		t.Fatalf("usage event %+v", ev)
 	}
 }

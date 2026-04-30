@@ -17,6 +17,7 @@ type Config struct {
 	KeysFile  string              `yaml:"keys_file"`
 	Providers map[string]Provider `yaml:"providers"`
 	Routes    []Route             `yaml:"routes"`
+	Prices    map[string]Price    `yaml:"prices"`
 	Limits    Limits              `yaml:"limits"`
 	Breaker   Breaker             `yaml:"breaker"`
 	Server    Server              `yaml:"server"`
@@ -52,6 +53,12 @@ type Target struct {
 type Route struct {
 	Alias   string   `yaml:"alias"`
 	Targets []Target `yaml:"targets"`
+}
+
+// Price is USD per million tokens.
+type Price struct {
+	Input  float64 `yaml:"input"`
+	Output float64 `yaml:"output"`
 }
 
 // Limits bound the size of requests.
@@ -172,4 +179,15 @@ func (c *Config) Validate() error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// Cost returns the cost in micro-dollars (1e-6 USD) of the given token counts on model.
+// Unknown models cost zero.
+func (c *Config) Cost(model string, in, out int) int64 {
+	p, ok := c.Prices[model]
+	if !ok {
+		return 0
+	}
+	// price is USD per 1M tokens, so tokens * price is micro-dollars.
+	return int64(float64(in)*p.Input + float64(out)*p.Output + 0.5)
 }

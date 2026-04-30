@@ -16,6 +16,7 @@ type Registry struct {
 	TTFB         *prometheus.HistogramVec // route
 	Upstream     *prometheus.HistogramVec // provider, outcome
 	Tokens       *prometheus.CounterVec   // route, direction
+	CostMicros   *prometheus.CounterVec   // route
 	Failovers    *prometheus.CounterVec   // route
 	BreakerState *prometheus.GaugeVec     // target (0 closed, 1 half-open, 2 open)
 	InFlight     prometheus.Gauge
@@ -43,6 +44,9 @@ func New() *Registry {
 		Tokens: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "sluice_tokens_total", Help: "Tokens by route and direction (input, output).",
 		}, []string{"route", "direction"}),
+		CostMicros: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "sluice_cost_microdollars_total", Help: "Estimated upstream cost in millionths of a dollar.",
+		}, []string{"route"}),
 		Failovers: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "sluice_failovers_total", Help: "Requests moved to a later target after a technical failure.",
 		}, []string{"route"}),
@@ -53,7 +57,7 @@ func New() *Registry {
 			Name: "sluice_in_flight_requests", Help: "Chat requests being served.",
 		}),
 	}
-	reg.MustRegister(m.Requests, m.Duration, m.TTFB, m.Upstream, m.Tokens, m.Failovers,
+	reg.MustRegister(m.Requests, m.Duration, m.TTFB, m.Upstream, m.Tokens, m.CostMicros, m.Failovers,
 		m.BreakerState, m.InFlight)
 	return m
 }

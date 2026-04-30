@@ -32,6 +32,13 @@ routes:
     targets:
       - {provider: mock, model: mock-large}
 
+# USD per million tokens, used for cost tracking and budgets.
+prices:
+  claude-opus-5-5: {input: 4.00, output: 20.00}
+  claude-sonnet-5-5: {input: 2.00, output: 10.00}
+  claude-haiku-5-5: {input: 0.10, output: 0.50}
+  mock-large: {input: 1.00, output: 5.00}
+
 limits:
   max_output_tokens: 32000
 
