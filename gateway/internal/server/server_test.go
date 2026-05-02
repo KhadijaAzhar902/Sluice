@@ -17,6 +17,7 @@ import (
 	"sluice/gateway/internal/config"
 	"sluice/gateway/internal/metrics"
 	"sluice/gateway/internal/mockllm"
+	"sluice/gateway/internal/ratelimit"
 	"sluice/gateway/internal/usage"
 )
 
@@ -54,6 +55,7 @@ type env struct {
 const (
 	goodKey  = "sk-sluice-good"
 	limitKey = "sk-sluice-limited"
+	smallKey = "sk-sluice-small"
 )
 
 func newEnv(t *testing.T, primaryOpts mockllm.Options) *env {
@@ -74,7 +76,7 @@ func newEnv(t *testing.T, primaryOpts mockllm.Options) *env {
 			{Alias: "solo", Targets: []config.Target{{Provider: "main", Model: "claude-opus-5-5"}}},
 		},
 		Prices:  map[string]config.Price{"claude-opus-5-5": {Input: 4, Output: 20}, "claude-sonnet-5-5": {Input: 2, Output: 10}},
-		Limits:  config.Limits{MaxBodyBytes: 1 << 20, MaxOutputTokens: 8000},
+		Limits:  config.Limits{DefaultRPM: 1000, DefaultTPM: 1_000_000, MaxBodyBytes: 1 << 20, MaxOutputTokens: 8000},
 		Breaker: config.Breaker{FailureThreshold: 100, Cooldown: time.Second},
 	}
 	m := metrics.New()
@@ -84,11 +86,12 @@ func newEnv(t *testing.T, primaryOpts mockllm.Options) *env {
 	}
 	e.keys = memKeys{
 		auth.Hash(goodKey):         {ID: "k-good", TenantID: "acme"},
-		auth.Hash(limitKey):        {ID: "k-lim", TenantID: "acme", AllowedModels: []string{"smart"}},
+		auth.Hash(limitKey):        {ID: "k-lim", TenantID: "acme", RPM: 2, AllowedModels: []string{"smart"}},
+		auth.Hash(smallKey):        {ID: "k-small", TenantID: "tiny", MonthlyBudgetMicros: 1},
 		auth.Hash("sk-sluice-off"): {ID: "k-off", TenantID: "acme", Disabled: true},
 	}
 	srv := New(st, Deps{
-		Keys: e.keys, Usage: e.usage, Metrics: m,
+		Keys: e.keys, Limiter: ratelimit.NewLocal(), Usage: e.usage, Metrics: m,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	e.gw = httptest.NewServer(srv.Handler())
@@ -245,6 +248,27 @@ func TestRequestValidation(t *testing.T) {
 	}
 	if e.primary.Calls.Load() != 0 {
 		t.Fatal("invalid request reached the upstream")
+	}
+}
+
+func TestRateLimitAndBudget(t *testing.T) {
+	e := newEnv(t, mockllm.Options{Words: 3})
+	for i := range 2 {
+		if resp := e.post(limitKey, chat("smart", "hi")); resp.StatusCode != 200 {
+			t.Fatalf("request %d: %d", i, resp.StatusCode)
+		}
+	}
+	resp := e.post(limitKey, chat("smart", "hi"))
+	if resp.StatusCode != 429 || resp.Header.Get("Retry-After") == "" {
+		t.Fatalf("third request: %d %v", resp.StatusCode, resp.Header)
+	}
+	// Budget of one micro-dollar: the first request spends it, the next is refused.
+	if resp := e.post(smallKey, chat("smart", "hi")); resp.StatusCode != 200 {
+		t.Fatalf("first budget request: %d", resp.StatusCode)
+	}
+	resp = e.post(smallKey, chat("smart", "hi"))
+	if resp.StatusCode != 402 {
+		t.Fatalf("over budget: %d", resp.StatusCode)
 	}
 }
 

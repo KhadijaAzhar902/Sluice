@@ -49,8 +49,8 @@ func TestLoadParsesDurationsAndDefaults(t *testing.T) {
 	if cfg.Breaker.Cooldown != 5*time.Second {
 		t.Fatalf("durations not parsed: %+v", cfg.Breaker)
 	}
-	if cfg.Breaker.FailureThreshold != 5 {
-		t.Fatalf("defaults not applied: %+v", cfg.Breaker)
+	if cfg.Breaker.FailureThreshold != 5 || cfg.Limits.DefaultRPM != 600 {
+		t.Fatalf("defaults not applied: %+v %+v", cfg.Breaker, cfg.Limits)
 	}
 }
 

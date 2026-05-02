@@ -61,8 +61,10 @@ type Price struct {
 	Output float64 `yaml:"output"`
 }
 
-// Limits bound the size of requests.
+// Limits are defaults for keys that do not set their own.
 type Limits struct {
+	DefaultRPM      int   `yaml:"default_rpm"`
+	DefaultTPM      int   `yaml:"default_tpm"`
 	MaxBodyBytes    int64 `yaml:"max_body_bytes"`
 	MaxOutputTokens int   `yaml:"max_output_tokens"`
 }
@@ -112,6 +114,12 @@ func (c *Config) applyEnv() {
 func (c *Config) applyDefaults() {
 	if c.Listen == "" {
 		c.Listen = ":8080"
+	}
+	if c.Limits.DefaultRPM == 0 {
+		c.Limits.DefaultRPM = 600
+	}
+	if c.Limits.DefaultTPM == 0 {
+		c.Limits.DefaultTPM = 1_000_000
 	}
 	if c.Limits.MaxBodyBytes == 0 {
 		c.Limits.MaxBodyBytes = 4 << 20

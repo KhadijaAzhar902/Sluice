@@ -11,16 +11,18 @@ import (
 
 	"sluice/gateway/internal/auth"
 	"sluice/gateway/internal/core"
+	"sluice/gateway/internal/ratelimit"
 	"sluice/gateway/internal/router"
 	"sluice/gateway/internal/usage"
 )
 
 // call carries one request through the pipeline and becomes its usage event.
 type call struct {
-	start time.Time
-	key   *auth.Key
-	route *router.Route
-	ev    usage.Event
+	start  time.Time
+	key    *auth.Key
+	limits ratelimit.Limits
+	route  *router.Route
+	ev     usage.Event
 }
 
 func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
@@ -65,6 +67,10 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	c.route = route
 
+	if !s.admit(w, r.Context(), c, st) {
+		return
+	}
+
 	if req.Stream {
 		s.stream(w, r.Context(), c, st, req, body.StreamOptions != nil && body.StreamOptions.IncludeUsage)
 		return
@@ -78,6 +84,39 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Sluice-Cost-Micros", strconv.FormatInt(st.Config.Cost(c.ev.Model, resp.Usage.InputTokens, resp.Usage.OutputTokens), 10))
 	writeJSON(w, http.StatusOK, completion(c.ev.RequestID, route.Alias, resp))
 	s.finish(c, st, http.StatusOK, resp.Usage, resp.StopReason, resp.Model)
+}
+
+// admit applies rate limits and the budget. It writes the rejection and returns
+// false when the request may not proceed.
+func (s *Server) admit(w http.ResponseWriter, ctx context.Context, c *call, st *State) bool {
+	rpm, tpm := c.key.RPM, c.key.TPM
+	if rpm == 0 {
+		rpm = st.Config.Limits.DefaultRPM
+	}
+	if tpm == 0 {
+		tpm = st.Config.Limits.DefaultTPM
+	}
+	c.limits = ratelimit.Limits{KeyID: c.key.ID, TenantID: c.key.TenantID, RPM: rpm, TPM: tpm, BudgetMicros: c.key.MonthlyBudgetMicros}
+	d, err := s.Limiter.Admit(ctx, c.limits)
+	if err != nil {
+		s.Metrics.RateLimited.WithLabelValues("backend_error").Inc()
+		s.Log.Error("rate limiter unavailable", "request_id", c.ev.RequestID, "err", err)
+		s.fail(w, c, http.StatusServiceUnavailable, "server_error", "limiter_unavailable", "rate limiter unavailable, try again")
+		return false
+	}
+	w.Header().Set("X-RateLimit-Limit-Requests", strconv.Itoa(rpm))
+	w.Header().Set("X-RateLimit-Remaining-Requests", strconv.Itoa(d.Remaining))
+	if d.Allowed() {
+		return true
+	}
+	s.Metrics.RateLimited.WithLabelValues(d.Reason.String()).Inc()
+	w.Header().Set("Retry-After", strconv.Itoa(int(max(d.RetryAfter.Round(time.Second)/time.Second, 1))))
+	if d.Reason == ratelimit.Budget {
+		s.fail(w, c, http.StatusPaymentRequired, "insufficient_quota", "budget_exceeded", "the monthly budget for this tenant is used up")
+		return false
+	}
+	s.fail(w, c, http.StatusTooManyRequests, "rate_limit_error", "rate_limit_exceeded", "rate limit exceeded: "+d.Reason.String())
+	return false
 }
 
 func completion(id, alias string, resp *core.Response) chatResponse {
@@ -274,6 +313,13 @@ func (s *Server) finish(c *call, st *State, status int, u core.Usage, stop core.
 		s.Metrics.Tokens.WithLabelValues(route, "input").Add(float64(u.InputTokens))
 		s.Metrics.Tokens.WithLabelValues(route, "output").Add(float64(u.OutputTokens))
 		s.Metrics.CostMicros.WithLabelValues(route).Add(float64(c.ev.CostMicros))
+		if c.limits.KeyID != "" {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			if err := s.Limiter.Charge(ctx, c.limits, u.InputTokens+u.OutputTokens, c.ev.CostMicros); err != nil {
+				s.Log.Warn("charge failed", "request_id", c.ev.RequestID, "err", err)
+			}
+			cancel()
+		}
 	}
 	if c.key != nil {
 		s.Usage.Publish(c.ev)

@@ -19,6 +19,7 @@ type Registry struct {
 	CostMicros   *prometheus.CounterVec   // route
 	Failovers    *prometheus.CounterVec   // route
 	BreakerState *prometheus.GaugeVec     // target (0 closed, 1 half-open, 2 open)
+	RateLimited  *prometheus.CounterVec   // kind
 	InFlight     prometheus.Gauge
 }
 
@@ -53,11 +54,14 @@ func New() *Registry {
 		BreakerState: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "sluice_breaker_state", Help: "Circuit breaker state per target: 0 closed, 1 half-open, 2 open.",
 		}, []string{"target"}),
+		RateLimited: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "sluice_rate_limited_total", Help: "Requests rejected by a limit.",
+		}, []string{"kind"}),
 		InFlight: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "sluice_in_flight_requests", Help: "Chat requests being served.",
 		}),
 	}
 	reg.MustRegister(m.Requests, m.Duration, m.TTFB, m.Upstream, m.Tokens, m.CostMicros, m.Failovers,
-		m.BreakerState, m.InFlight)
+		m.BreakerState, m.RateLimited, m.InFlight)
 	return m
 }

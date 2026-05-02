@@ -20,6 +20,7 @@ import (
 	"sluice/gateway/internal/auth"
 	"sluice/gateway/internal/config"
 	"sluice/gateway/internal/metrics"
+	"sluice/gateway/internal/ratelimit"
 	"sluice/gateway/internal/server"
 )
 
@@ -63,6 +64,7 @@ func run() error {
 	}
 
 	deps := server.Deps{Keys: keys, Metrics: m, Log: log}
+	deps.Limiter = ratelimit.NewLocal()
 
 	srv := server.New(st, deps)
 

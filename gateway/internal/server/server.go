@@ -21,6 +21,7 @@ import (
 	"sluice/gateway/internal/core"
 	"sluice/gateway/internal/metrics"
 	"sluice/gateway/internal/provider"
+	"sluice/gateway/internal/ratelimit"
 	"sluice/gateway/internal/router"
 	"sluice/gateway/internal/usage"
 )
@@ -53,6 +54,7 @@ func BuildState(cfg *config.Config, m *metrics.Registry) (*State, error) {
 // Deps are the long-lived collaborators of the server.
 type Deps struct {
 	Keys    auth.Store
+	Limiter ratelimit.Limiter
 	Usage   usage.Sink
 	Metrics *metrics.Registry
 	Log     *slog.Logger
