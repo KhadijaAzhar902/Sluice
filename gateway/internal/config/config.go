@@ -14,6 +14,7 @@ import (
 // Config is the whole gateway configuration.
 type Config struct {
 	Listen    string              `yaml:"listen"`
+	RedisURL  string              `yaml:"redis_url"`
 	KeysFile  string              `yaml:"keys_file"`
 	Providers map[string]Provider `yaml:"providers"`
 	Routes    []Route             `yaml:"routes"`
@@ -65,6 +66,7 @@ type Price struct {
 type Limits struct {
 	DefaultRPM      int   `yaml:"default_rpm"`
 	DefaultTPM      int   `yaml:"default_tpm"`
+	RedisFailOpen   bool  `yaml:"redis_fail_open"`
 	MaxBodyBytes    int64 `yaml:"max_body_bytes"`
 	MaxOutputTokens int   `yaml:"max_output_tokens"`
 }
@@ -105,6 +107,9 @@ func Load(path string) (*Config, error) {
 func (c *Config) applyEnv() {
 	if v := os.Getenv("SLUICE_LISTEN"); v != "" {
 		c.Listen = v
+	}
+	if v := os.Getenv("SLUICE_REDIS_URL"); v != "" {
+		c.RedisURL = v
 	}
 	if v := os.Getenv("SLUICE_KEYS_FILE"); v != "" {
 		c.KeysFile = v

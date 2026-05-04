@@ -6,8 +6,8 @@ import (
 	"time"
 )
 
-// Local is an in-memory Limiter for a single gateway instance. Limits are not shared
-// between instances.
+// Local is an in-memory Limiter with the same semantics as Redis, for a single
+// gateway instance. Limits are not shared between instances.
 type Local struct {
 	mu     sync.Mutex
 	now    func() time.Time

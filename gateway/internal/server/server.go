@@ -53,11 +53,12 @@ func BuildState(cfg *config.Config, m *metrics.Registry) (*State, error) {
 
 // Deps are the long-lived collaborators of the server.
 type Deps struct {
-	Keys    auth.Store
-	Limiter ratelimit.Limiter
-	Usage   usage.Sink
-	Metrics *metrics.Registry
-	Log     *slog.Logger
+	Keys     auth.Store
+	Limiter  ratelimit.Limiter
+	FailOpen bool // admit requests when the limiter's backend is unavailable
+	Usage    usage.Sink
+	Metrics  *metrics.Registry
+	Log      *slog.Logger
 }
 
 // Server serves the gateway API.

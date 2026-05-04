@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/redis/go-redis/v9"
+
 	"sluice/gateway/internal/auth"
 	"sluice/gateway/internal/config"
 	"sluice/gateway/internal/metrics"
@@ -58,13 +60,29 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	var rdb *redis.Client
+	if cfg.RedisURL != "" {
+		opts, err := redis.ParseURL(cfg.RedisURL)
+		if err != nil {
+			return fmt.Errorf("redis url: %w", err)
+		}
+		opts.PoolSize = 256
+		rdb = redis.NewClient(opts)
+		defer rdb.Close()
+	}
+
 	keys, err := auth.LoadStatic(cfg.KeysFile)
 	if err != nil {
 		return err
 	}
 
-	deps := server.Deps{Keys: keys, Metrics: m, Log: log}
-	deps.Limiter = ratelimit.NewLocal()
+	deps := server.Deps{Keys: keys, Metrics: m, Log: log, FailOpen: cfg.Limits.RedisFailOpen}
+	if rdb != nil {
+		deps.Limiter = ratelimit.NewRedis(rdb)
+	} else {
+		log.Warn("no Redis configured: limits are per instance")
+		deps.Limiter = ratelimit.NewLocal()
+	}
 
 	srv := server.New(st, deps)
 

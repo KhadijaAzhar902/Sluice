@@ -42,6 +42,7 @@ prices:
 limits:
   default_rpm: 600
   default_tpm: 2000000
+  redis_fail_open: true      # keep serving if Redis is briefly unavailable
   max_output_tokens: 32000
 
 breaker:

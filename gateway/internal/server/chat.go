@@ -100,7 +100,10 @@ func (s *Server) admit(w http.ResponseWriter, ctx context.Context, c *call, st *
 	d, err := s.Limiter.Admit(ctx, c.limits)
 	if err != nil {
 		s.Metrics.RateLimited.WithLabelValues("backend_error").Inc()
-		s.Log.Error("rate limiter unavailable", "request_id", c.ev.RequestID, "err", err)
+		s.Log.Error("rate limiter unavailable", "request_id", c.ev.RequestID, "err", err, "fail_open", s.FailOpen)
+		if s.FailOpen {
+			return true
+		}
 		s.fail(w, c, http.StatusServiceUnavailable, "server_error", "limiter_unavailable", "rate limiter unavailable, try again")
 		return false
 	}

@@ -4,6 +4,9 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
 )
 
 type clocked interface {
@@ -11,10 +14,14 @@ type clocked interface {
 	setNow(func() time.Time)
 }
 
+func (r *Redis) setNow(f func() time.Time) { r.now = f }
 func (m *Local) setNow(f func() time.Time) { m.now = f }
 
 func limiters(t *testing.T) map[string]clocked {
-	return map[string]clocked{"local": NewLocal()}
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { rdb.Close() })
+	return map[string]clocked{"redis": NewRedis(rdb), "local": NewLocal()}
 }
 
 func TestRequestRateAllowsBurstThenSpacing(t *testing.T) {
@@ -78,5 +85,14 @@ func TestBudgetIsPerTenantPerMonth(t *testing.T) {
 		if d, _ := l.Admit(context.Background(), b); !d.Allowed() {
 			t.Fatalf("%s: new month should reset spend: %+v", name, d)
 		}
+	}
+}
+
+func TestRedisSpent(t *testing.T) {
+	mr := miniredis.RunT(t)
+	r := NewRedis(redis.NewClient(&redis.Options{Addr: mr.Addr()}))
+	r.Charge(context.Background(), Limits{KeyID: "k", TenantID: "acme"}, 5, 1234)
+	if got, err := r.Spent(context.Background(), "acme"); err != nil || got != 1234 {
+		t.Fatalf("spent = %d, %v", got, err)
 	}
 }

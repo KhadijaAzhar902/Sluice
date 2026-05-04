@@ -13,6 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
+
 	"sluice/gateway/internal/auth"
 	"sluice/gateway/internal/config"
 	"sluice/gateway/internal/metrics"
@@ -84,6 +87,8 @@ func newEnv(t *testing.T, primaryOpts mockllm.Options) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	e.keys = memKeys{
 		auth.Hash(goodKey):         {ID: "k-good", TenantID: "acme"},
 		auth.Hash(limitKey):        {ID: "k-lim", TenantID: "acme", RPM: 2, AllowedModels: []string{"smart"}},
@@ -91,7 +96,7 @@ func newEnv(t *testing.T, primaryOpts mockllm.Options) *env {
 		auth.Hash("sk-sluice-off"): {ID: "k-off", TenantID: "acme", Disabled: true},
 	}
 	srv := New(st, Deps{
-		Keys: e.keys, Limiter: ratelimit.NewLocal(), Usage: e.usage, Metrics: m,
+		Keys: e.keys, Limiter: ratelimit.NewRedis(rdb), Usage: e.usage, Metrics: m,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	e.gw = httptest.NewServer(srv.Handler())

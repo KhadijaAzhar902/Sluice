@@ -1,5 +1,6 @@
 // Package ratelimit enforces per-key request and token rates and per-tenant monthly
-// budgets.
+// budgets. The Redis implementation is shared by every gateway instance; the local
+// one is for a single instance without Redis.
 package ratelimit
 
 import (
