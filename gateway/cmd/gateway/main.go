@@ -20,6 +20,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"sluice/gateway/internal/auth"
+	"sluice/gateway/internal/cache"
 	"sluice/gateway/internal/config"
 	"sluice/gateway/internal/metrics"
 	"sluice/gateway/internal/ratelimit"
@@ -79,8 +80,9 @@ func run() error {
 	deps := server.Deps{Keys: keys, Metrics: m, Log: log, FailOpen: cfg.Limits.RedisFailOpen}
 	if rdb != nil {
 		deps.Limiter = ratelimit.NewRedis(rdb)
+		deps.Cache = cache.NewRedis(rdb)
 	} else {
-		log.Warn("no Redis configured: limits are per instance")
+		log.Warn("no Redis configured: limits are per instance, no response cache")
 		deps.Limiter = ratelimit.NewLocal()
 	}
 

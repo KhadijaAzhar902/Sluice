@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"sluice/gateway/internal/auth"
+	"sluice/gateway/internal/cache"
 	"sluice/gateway/internal/core"
 	"sluice/gateway/internal/ratelimit"
 	"sluice/gateway/internal/router"
@@ -71,8 +73,26 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var cacheKey string
+	if s.Cache != nil && route.CacheTTL > 0 && !strings.EqualFold(r.Header.Get("X-Sluice-Cache"), "off") {
+		cacheKey = cache.Key(key.TenantID, route.Alias, req)
+		hit, found, err := s.Cache.Get(r.Context(), cacheKey)
+		switch {
+		case err != nil:
+			s.Metrics.CacheResults.WithLabelValues("error").Inc()
+			s.Log.Warn("cache get failed", "request_id", c.ev.RequestID, "err", err)
+		case found:
+			s.Metrics.CacheResults.WithLabelValues("hit").Inc()
+			c.ev.CacheHit = true
+			s.serveCached(w, c, req, hit, body.StreamOptions != nil && body.StreamOptions.IncludeUsage)
+			return
+		default:
+			s.Metrics.CacheResults.WithLabelValues("miss").Inc()
+		}
+	}
+
 	if req.Stream {
-		s.stream(w, r.Context(), c, st, req, body.StreamOptions != nil && body.StreamOptions.IncludeUsage)
+		s.stream(w, r.Context(), c, st, req, cacheKey, body.StreamOptions != nil && body.StreamOptions.IncludeUsage)
 		return
 	}
 	resp, res, err := st.Router.Complete(r.Context(), route.Alias, req)
@@ -81,6 +101,10 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		s.upstreamFailed(w, c, err)
 		return
 	}
+	if cacheKey != "" && cache.Cacheable(resp) {
+		s.store(cacheKey, resp, route.CacheTTL)
+	}
+	w.Header().Set("X-Sluice-Cache", cacheHeader(cacheKey, false))
 	w.Header().Set("X-Sluice-Cost-Micros", strconv.FormatInt(st.Config.Cost(c.ev.Model, resp.Usage.InputTokens, resp.Usage.OutputTokens), 10))
 	writeJSON(w, http.StatusOK, completion(c.ev.RequestID, route.Alias, resp))
 	s.finish(c, st, http.StatusOK, resp.Usage, resp.StopReason, resp.Model)
@@ -122,6 +146,16 @@ func (s *Server) admit(w http.ResponseWriter, ctx context.Context, c *call, st *
 	return false
 }
 
+func cacheHeader(key string, hit bool) string {
+	switch {
+	case hit:
+		return "hit"
+	case key != "":
+		return "miss"
+	}
+	return "bypass"
+}
+
 func completion(id, alias string, resp *core.Response) chatResponse {
 	out := chatResponse{ID: "chatcmpl-" + id, Object: "chat.completion", Created: time.Now().Unix(), Model: alias, Usage: toUsage(resp.Usage)}
 	out.Choices = make([]struct {
@@ -150,6 +184,33 @@ func (s *Server) noteResult(w http.ResponseWriter, c *call, res router.Result) {
 		w.Header().Set("X-Sluice-Model", c.ev.Model)
 	}
 	w.Header().Set("X-Sluice-Failovers", strconv.Itoa(res.Failovers))
+}
+
+func (s *Server) serveCached(w http.ResponseWriter, c *call, req *core.Request, resp *core.Response, includeUsage bool) {
+	text := resp.Text
+	w.Header().Set("X-Sluice-Cache", "hit")
+	// A cache hit costs nothing upstream: no tokens charged, zero cost.
+	st := s.State()
+	if !req.Stream {
+		out := *resp
+		out.Text = text
+		out.Usage = core.Usage{} // usage reports what was billed: nothing
+		writeJSON(w, http.StatusOK, completion(c.ev.RequestID, c.route.Alias, &out))
+		s.finish(c, st, http.StatusOK, core.Usage{}, core.StopEnd, resp.Model)
+		return
+	}
+	sw := newSSE(w, c.ev.RequestID, c.route.Alias)
+	sw.delta(text)
+	sw.end(core.StopEnd, core.Usage{}, includeUsage)
+	s.finish(c, st, http.StatusOK, core.Usage{}, core.StopEnd, resp.Model)
+}
+
+func (s *Server) store(key string, resp *core.Response, ttl time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := s.Cache.Set(ctx, key, resp, ttl); err != nil {
+		s.Log.Warn("cache set failed", "err", err)
+	}
 }
 
 // sse writes OpenAI-style chunks.
@@ -219,7 +280,7 @@ func (s *sse) fail(msg string) {
 	s.rc.Flush()
 }
 
-func (s *Server) stream(w http.ResponseWriter, ctx context.Context, c *call, st *State, req *core.Request, includeUsage bool) {
+func (s *Server) stream(w http.ResponseWriter, ctx context.Context, c *call, st *State, req *core.Request, cacheKey string, includeUsage bool) {
 	c.ev.Stream = true
 	upstream, res, err := st.Router.Stream(ctx, c.route.Alias, req)
 	s.noteResult(w, c, res)
@@ -228,7 +289,9 @@ func (s *Server) stream(w http.ResponseWriter, ctx context.Context, c *call, st 
 		return
 	}
 	defer upstream.Close()
+	w.Header().Set("X-Sluice-Cache", cacheHeader(cacheKey, false))
 	out := newSSE(w, c.ev.RequestID, c.route.Alias)
+	var full strings.Builder
 	first := true
 	for {
 		ch, err := upstream.Next(ctx)
@@ -249,6 +312,7 @@ func (s *Server) stream(w http.ResponseWriter, ctx context.Context, c *call, st 
 			first = false
 		}
 		if ch.Text != "" {
+			full.WriteString(ch.Text)
 			if err := out.delta(ch.Text); err != nil {
 				s.finish(c, st, 499, core.Usage{}, "", "")
 				return
@@ -256,6 +320,10 @@ func (s *Server) stream(w http.ResponseWriter, ctx context.Context, c *call, st 
 		}
 		if ch.Done {
 			out.end(ch.StopReason, ch.Usage, includeUsage)
+			resp := &core.Response{ID: c.ev.RequestID, Model: ch.Model, Text: full.String(), StopReason: ch.StopReason, Usage: ch.Usage}
+			if cacheKey != "" && cache.Cacheable(resp) {
+				s.store(cacheKey, resp, c.route.CacheTTL)
+			}
 			s.finish(c, st, http.StatusOK, ch.Usage, ch.StopReason, ch.Model)
 			return
 		}
@@ -302,7 +370,7 @@ func (s *Server) finish(c *call, st *State, status int, u core.Usage, stop core.
 	if model != "" && c.ev.Model == "" {
 		c.ev.Model = model
 	}
-	if c.ev.Model != "" {
+	if !c.ev.CacheHit && c.ev.Model != "" {
 		c.ev.CostMicros = st.Config.Cost(c.ev.Model, u.InputTokens, u.OutputTokens)
 	}
 	c.ev.LatencyMS = time.Since(c.start).Milliseconds()

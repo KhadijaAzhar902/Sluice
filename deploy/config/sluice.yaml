@@ -31,6 +31,10 @@ routes:
   - alias: mock
     targets:
       - {provider: mock, model: mock-large}
+  - alias: mock-cached
+    cache_ttl: 10m
+    targets:
+      - {provider: mock, model: mock-large}
 
 # USD per million tokens, used for cost tracking and budgets.
 prices:

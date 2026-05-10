@@ -47,8 +47,9 @@ func (t *Target) Key() string { return t.Provider.Name() + "/" + t.Model }
 
 // Route is a resolved alias.
 type Route struct {
-	Alias   string
-	Targets []*Target
+	Alias    string
+	CacheTTL time.Duration
+	Targets  []*Target
 }
 
 // Result describes how a request was served.
@@ -71,7 +72,7 @@ func New(cfg *config.Config, providers map[string]core.Provider, m *metrics.Regi
 	r := &Router{routes: map[string]*Route{}, metrics: m}
 	breakers := map[string]*Breaker{}
 	for _, rc := range cfg.Routes {
-		route := &Route{Alias: rc.Alias}
+		route := &Route{Alias: rc.Alias, CacheTTL: rc.CacheTTL}
 		for _, tc := range rc.Targets {
 			p, ok := providers[tc.Provider]
 			if !ok {

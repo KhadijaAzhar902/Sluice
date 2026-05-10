@@ -17,6 +17,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"sluice/gateway/internal/auth"
+	"sluice/gateway/internal/cache"
 	"sluice/gateway/internal/config"
 	"sluice/gateway/internal/core"
 	"sluice/gateway/internal/metrics"
@@ -55,7 +56,8 @@ func BuildState(cfg *config.Config, m *metrics.Registry) (*State, error) {
 type Deps struct {
 	Keys     auth.Store
 	Limiter  ratelimit.Limiter
-	FailOpen bool // admit requests when the limiter's backend is unavailable
+	FailOpen bool        // admit requests when the limiter's backend is unavailable
+	Cache    cache.Cache // nil disables caching
 	Usage    usage.Sink
 	Metrics  *metrics.Registry
 	Log      *slog.Logger

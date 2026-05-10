@@ -17,6 +17,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"sluice/gateway/internal/auth"
+	"sluice/gateway/internal/cache"
 	"sluice/gateway/internal/config"
 	"sluice/gateway/internal/metrics"
 	"sluice/gateway/internal/mockllm"
@@ -76,6 +77,7 @@ func newEnv(t *testing.T, primaryOpts mockllm.Options) *env {
 		},
 		Routes: []config.Route{
 			{Alias: "smart", Targets: []config.Target{{Provider: "main", Model: "claude-opus-5-5"}, {Provider: "backup", Model: "claude-sonnet-5-5"}}},
+			{Alias: "cached", CacheTTL: time.Minute, Targets: []config.Target{{Provider: "main", Model: "claude-opus-5-5"}}},
 			{Alias: "solo", Targets: []config.Target{{Provider: "main", Model: "claude-opus-5-5"}}},
 		},
 		Prices:  map[string]config.Price{"claude-opus-5-5": {Input: 4, Output: 20}, "claude-sonnet-5-5": {Input: 2, Output: 10}},
@@ -96,7 +98,7 @@ func newEnv(t *testing.T, primaryOpts mockllm.Options) *env {
 		auth.Hash("sk-sluice-off"): {ID: "k-off", TenantID: "acme", Disabled: true},
 	}
 	srv := New(st, Deps{
-		Keys: e.keys, Limiter: ratelimit.NewRedis(rdb), Usage: e.usage, Metrics: m,
+		Keys: e.keys, Limiter: ratelimit.NewRedis(rdb), Cache: cache.NewRedis(rdb), Usage: e.usage, Metrics: m,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	e.gw = httptest.NewServer(srv.Handler())
@@ -302,6 +304,35 @@ func TestRefusalIsNotFailedOver(t *testing.T) {
 	}
 	if e.secondary.Calls.Load() != 0 {
 		t.Fatal("refusal was retried on another model")
+	}
+}
+
+func TestCacheServesRepeatsForFree(t *testing.T) {
+	e := newEnv(t, mockllm.Options{Words: 4})
+	first := e.post(goodKey, chat("cached", "what is a gateway"))
+	if first.Header.Get("X-Sluice-Cache") != "miss" {
+		t.Fatalf("first: %v", first.Header)
+	}
+	second := e.post(goodKey, chat("cached", "what is a gateway"))
+	body := decode(t, second)
+	if second.Header.Get("X-Sluice-Cache") != "hit" || e.primary.Calls.Load() != 1 {
+		t.Fatalf("second: %v calls=%d", second.Header, e.primary.Calls.Load())
+	}
+	if body["usage"].(map[string]any)["total_tokens"].(float64) != 0 {
+		t.Fatalf("cache hit should bill nothing: %v", body["usage"])
+	}
+	if ev := e.usage.last(); !ev.CacheHit || ev.CostMicros != 0 {
+		t.Fatalf("event %+v", ev)
+	}
+	// Streaming requests are served from the cache too.
+	s := e.post(goodKey, chat("cached", "what is a gateway", `,"stream":true`))
+	if s.Header.Get("X-Sluice-Cache") != "hit" || readSSE(t, s.Body)[0].data["choices"] == nil {
+		t.Fatal("stream cache hit failed")
+	}
+	// The client can opt out.
+	e.post(goodKey, chat("cached", "what is a gateway"), "X-Sluice-Cache", "off")
+	if e.primary.Calls.Load() != 2 {
+		t.Fatal("X-Sluice-Cache: off did not bypass the cache")
 	}
 }
 

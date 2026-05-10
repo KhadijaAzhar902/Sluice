@@ -52,8 +52,9 @@ type Target struct {
 // Route maps a public model alias to an ordered list of targets. The first healthy
 // target answers; later targets are used only on technical failures.
 type Route struct {
-	Alias   string   `yaml:"alias"`
-	Targets []Target `yaml:"targets"`
+	Alias    string        `yaml:"alias"`
+	Targets  []Target      `yaml:"targets"`
+	CacheTTL time.Duration `yaml:"cache_ttl"`
 }
 
 // Price is USD per million tokens.

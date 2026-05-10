@@ -27,6 +27,7 @@ providers:
     timeout: 45s
 routes:
   - alias: smart
+    cache_ttl: 10m
     targets:
       - {provider: anthropic, model: claude-opus-5-5}
       - {provider: anthropic, model: claude-sonnet-5-5}
@@ -46,8 +47,8 @@ func TestLoadParsesDurationsAndDefaults(t *testing.T) {
 	if p.Timeout != 45*time.Second || p.BaseURL != "https://api.anthropic.com" || p.Key() != "secret" {
 		t.Fatalf("provider = %+v", p)
 	}
-	if cfg.Breaker.Cooldown != 5*time.Second {
-		t.Fatalf("durations not parsed: %+v", cfg.Breaker)
+	if cfg.Routes[0].CacheTTL != 10*time.Minute || cfg.Breaker.Cooldown != 5*time.Second {
+		t.Fatalf("durations not parsed: %+v %+v", cfg.Routes[0], cfg.Breaker)
 	}
 	if cfg.Breaker.FailureThreshold != 5 || cfg.Limits.DefaultRPM != 600 {
 		t.Fatalf("defaults not applied: %+v %+v", cfg.Breaker, cfg.Limits)
