@@ -25,6 +25,7 @@ import (
 	"sluice/gateway/internal/metrics"
 	"sluice/gateway/internal/ratelimit"
 	"sluice/gateway/internal/server"
+	"sluice/gateway/internal/usage"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -77,12 +78,19 @@ func run() error {
 		return err
 	}
 
-	deps := server.Deps{Keys: keys, Metrics: m, Log: log, FailOpen: cfg.Limits.RedisFailOpen}
+	deps := server.Deps{Keys: keys, Metrics: m, Log: log, FailOpen: cfg.Limits.RedisFailOpen, Usage: usage.Discard{}}
 	if rdb != nil {
 		deps.Limiter = ratelimit.NewRedis(rdb)
 		deps.Cache = cache.NewRedis(rdb)
+		em := usage.NewEmitter(rdb, 50_000, 500, 200*time.Millisecond, 1_000_000, m.UsageDropped.Inc, log)
+		defer func() {
+			c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			em.Close(c)
+		}()
+		deps.Usage = em
 	} else {
-		log.Warn("no Redis configured: limits are per instance, no response cache")
+		log.Warn("no Redis configured: limits are per instance, no response cache, no usage events")
 		deps.Limiter = ratelimit.NewLocal()
 	}
 
