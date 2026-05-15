@@ -13,15 +13,16 @@ import (
 
 // Config is the whole gateway configuration.
 type Config struct {
-	Listen    string              `yaml:"listen"`
-	RedisURL  string              `yaml:"redis_url"`
-	KeysFile  string              `yaml:"keys_file"`
-	Providers map[string]Provider `yaml:"providers"`
-	Routes    []Route             `yaml:"routes"`
-	Prices    map[string]Price    `yaml:"prices"`
-	Limits    Limits              `yaml:"limits"`
-	Breaker   Breaker             `yaml:"breaker"`
-	Server    Server              `yaml:"server"`
+	Listen      string              `yaml:"listen"`
+	RedisURL    string              `yaml:"redis_url"`
+	DatabaseURL string              `yaml:"database_url"`
+	KeysFile    string              `yaml:"keys_file"`
+	Providers   map[string]Provider `yaml:"providers"`
+	Routes      []Route             `yaml:"routes"`
+	Prices      map[string]Price    `yaml:"prices"`
+	Limits      Limits              `yaml:"limits"`
+	Breaker     Breaker             `yaml:"breaker"`
+	Server      Server              `yaml:"server"`
 }
 
 // Provider describes one upstream.
@@ -111,6 +112,9 @@ func (c *Config) applyEnv() {
 	}
 	if v := os.Getenv("SLUICE_REDIS_URL"); v != "" {
 		c.RedisURL = v
+	}
+	if v := os.Getenv("SLUICE_DATABASE_URL"); v != "" {
+		c.DatabaseURL = v
 	}
 	if v := os.Getenv("SLUICE_KEYS_FILE"); v != "" {
 		c.KeysFile = v

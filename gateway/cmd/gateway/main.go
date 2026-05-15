@@ -1,8 +1,9 @@
 // Command gateway runs the Sluice gateway.
 //
 // Configuration comes from the YAML file named by -config or SLUICE_CONFIG, with
-// environment overrides (SLUICE_LISTEN, SLUICE_REDIS_URL, SLUICE_KEYS_FILE). Keys come
-// from a keys file.
+// environment overrides (SLUICE_LISTEN, SLUICE_REDIS_URL, SLUICE_DATABASE_URL,
+// SLUICE_KEYS_FILE). Keys come from the control plane's database when a database URL
+// is set, otherwise from a keys file.
 package main
 
 import (
@@ -73,10 +74,11 @@ func run() error {
 		defer rdb.Close()
 	}
 
-	keys, err := auth.LoadStatic(cfg.KeysFile)
+	keys, closeKeys, err := buildKeys(ctx, cfg)
 	if err != nil {
 		return err
 	}
+	defer closeKeys()
 
 	deps := server.Deps{Keys: keys, Metrics: m, Log: log, FailOpen: cfg.Limits.RedisFailOpen, Usage: usage.Discard{}}
 	if rdb != nil {
@@ -119,4 +121,24 @@ func run() error {
 		return err
 	}
 	return nil
+}
+
+// buildKeys returns the key store: the database (cached) if configured, otherwise
+// the keys file.
+func buildKeys(ctx context.Context, cfg *config.Config) (auth.Store, func(), error) {
+	if cfg.DatabaseURL != "" {
+		pg, err := auth.NewPostgresStore(ctx, cfg.DatabaseURL)
+		if err != nil {
+			return nil, nil, fmt.Errorf("database: %w", err)
+		}
+		return pg, pg.Close, nil
+	}
+	if cfg.KeysFile == "" {
+		return nil, nil, errors.New("set database_url (control plane) or keys_file (standalone)")
+	}
+	st, err := auth.LoadStatic(cfg.KeysFile)
+	if err != nil {
+		return nil, nil, err
+	}
+	return st, func() {}, nil
 }
