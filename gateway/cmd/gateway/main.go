@@ -131,7 +131,7 @@ func buildKeys(ctx context.Context, cfg *config.Config) (auth.Store, func(), err
 		if err != nil {
 			return nil, nil, fmt.Errorf("database: %w", err)
 		}
-		return pg, pg.Close, nil
+		return auth.NewCachedStore(pg, time.Minute, 10*time.Second, 100_000), pg.Close, nil
 	}
 	if cfg.KeysFile == "" {
 		return nil, nil, errors.New("set database_url (control plane) or keys_file (standalone)")
