@@ -32,6 +32,10 @@ import (
 // version is set at build time with -ldflags "-X main.version=...".
 var version = "dev"
 
+// InvalidateChannel is where the control plane announces revoked or changed keys.
+// The message is a key hash, or "*" for all keys.
+const InvalidateChannel = "sluice:keys:invalidate"
+
 func main() {
 	if err := run(); err != nil {
 		slog.Error("gateway stopped", "err", err)
@@ -91,6 +95,9 @@ func run() error {
 			em.Close(c)
 		}()
 		deps.Usage = em
+		if cs, ok := keys.(*auth.CachedStore); ok {
+			go subscribeInvalidations(ctx, rdb, cs, log)
+		}
 	} else {
 		log.Warn("no Redis configured: limits are per instance, no response cache, no usage events")
 		deps.Limiter = ratelimit.NewLocal()
@@ -141,4 +148,26 @@ func buildKeys(ctx context.Context, cfg *config.Config) (auth.Store, func(), err
 		return nil, nil, err
 	}
 	return st, func() {}, nil
+}
+
+// subscribeInvalidations drops cached keys when the control plane changes them, so a
+// revoked key stops working immediately instead of after the cache TTL.
+func subscribeInvalidations(ctx context.Context, rdb *redis.Client, cs *auth.CachedStore, log *slog.Logger) {
+	for ctx.Err() == nil {
+		sub := rdb.Subscribe(ctx, InvalidateChannel)
+		// After a (re)connect anything may have changed while we were away.
+		cs.Invalidate("")
+		for msg := range sub.Channel() {
+			if msg.Payload == "*" {
+				cs.Invalidate("")
+			} else {
+				cs.Invalidate(msg.Payload)
+			}
+		}
+		sub.Close()
+		if ctx.Err() == nil {
+			log.Warn("key invalidation subscription lost, reconnecting")
+			time.Sleep(time.Second)
+		}
+	}
 }
