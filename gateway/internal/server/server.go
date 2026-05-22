@@ -27,7 +27,8 @@ import (
 	"sluice/gateway/internal/usage"
 )
 
-// State is everything derived from the config file.
+// State is everything derived from the config file. It is swapped atomically when
+// the file changes.
 type State struct {
 	Config *config.Config
 	Router *router.Router
@@ -81,6 +82,9 @@ func New(st *State, d Deps) *Server {
 	s.state.Store(st)
 	return s
 }
+
+// SetState swaps in a new configuration (hot reload).
+func (s *Server) SetState(st *State) { s.state.Store(st) }
 
 // State returns the current configuration.
 func (s *Server) State() *State { return s.state.Load() }

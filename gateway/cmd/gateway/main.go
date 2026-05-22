@@ -104,6 +104,9 @@ func run() error {
 	}
 
 	srv := server.New(st, deps)
+	if *configPath != "" {
+		go watchConfig(ctx, *configPath, srv, m, log)
+	}
 
 	httpSrv := &http.Server{
 		Addr:              cfg.Listen,
@@ -170,4 +173,44 @@ func subscribeInvalidations(ctx context.Context, rdb *redis.Client, cs *auth.Cac
 			time.Sleep(time.Second)
 		}
 	}
+}
+
+// watchConfig reloads the config file when it changes. Polling the modification time
+// works the same on every platform and with Kubernetes ConfigMap symlink swaps.
+func watchConfig(ctx context.Context, path string, srv *server.Server, m *metrics.Registry, log *slog.Logger) {
+	last := modTime(path)
+	t := time.NewTicker(5 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		mt := modTime(path)
+		if mt.Equal(last) {
+			continue
+		}
+		last = mt
+		cfg, err := config.Load(path)
+		if err != nil {
+			log.Error("config reload failed, keeping the previous config", "err", err)
+			continue
+		}
+		st, err := server.BuildState(cfg, m)
+		if err != nil {
+			log.Error("config reload failed, keeping the previous config", "err", err)
+			continue
+		}
+		srv.SetState(st)
+		log.Info("config reloaded", "routes", st.Router.Aliases())
+	}
+}
+
+func modTime(path string) time.Time {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return time.Time{}
+	}
+	return fi.ModTime()
 }
