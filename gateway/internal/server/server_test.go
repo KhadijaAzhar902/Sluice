@@ -363,7 +363,7 @@ func TestModelsHealthAndMetrics(t *testing.T) {
 	if data := body["data"].([]any); len(data) != 1 || data[0].(map[string]any)["id"] != "smart" {
 		t.Fatalf("models %v", body)
 	}
-	for _, path := range []string{"/healthz"} {
+	for _, path := range []string{"/healthz", "/readyz"} {
 		r, _ := http.Get(e.gw.URL + path)
 		if r.StatusCode != 200 {
 			t.Fatalf("%s: %d", path, r.StatusCode)

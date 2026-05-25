@@ -62,6 +62,7 @@ type Deps struct {
 	Usage    usage.Sink
 	Metrics  *metrics.Registry
 	Log      *slog.Logger
+	Ready    func(ctx context.Context) error // extra readiness checks (Redis, database)
 }
 
 // Server serves the gateway API.
@@ -98,6 +99,7 @@ func (s *Server) Handler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"status":"ok"}`))
 	})
+	mux.HandleFunc("GET /readyz", s.ready)
 	mux.Handle("GET /metrics", promhttp.HandlerFor(s.Metrics.Reg, promhttp.HandlerOpts{}))
 	return s.middleware(mux)
 }
@@ -227,4 +229,19 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	body := map[string]any{"status": "ready", "breakers": s.State().Router.BreakerStates()}
+	status := http.StatusOK
+	if s.Ready != nil {
+		if err := s.Ready(ctx); err != nil {
+			status = http.StatusServiceUnavailable
+			body["status"] = "not ready"
+			body["error"] = err.Error()
+		}
+	}
+	writeJSON(w, status, body)
 }

@@ -78,7 +78,7 @@ func run() error {
 		defer rdb.Close()
 	}
 
-	keys, closeKeys, err := buildKeys(ctx, cfg)
+	keys, closeKeys, pingKeys, err := buildKeys(ctx, cfg)
 	if err != nil {
 		return err
 	}
@@ -101,6 +101,19 @@ func run() error {
 	} else {
 		log.Warn("no Redis configured: limits are per instance, no response cache, no usage events")
 		deps.Limiter = ratelimit.NewLocal()
+	}
+	deps.Ready = func(ctx context.Context) error {
+		if rdb != nil {
+			if err := rdb.Ping(ctx).Err(); err != nil {
+				return fmt.Errorf("redis: %w", err)
+			}
+		}
+		if pingKeys != nil {
+			if err := pingKeys(ctx); err != nil {
+				return fmt.Errorf("database: %w", err)
+			}
+		}
+		return nil
 	}
 
 	srv := server.New(st, deps)
@@ -135,22 +148,22 @@ func run() error {
 
 // buildKeys returns the key store: the database (cached) if configured, otherwise
 // the keys file.
-func buildKeys(ctx context.Context, cfg *config.Config) (auth.Store, func(), error) {
+func buildKeys(ctx context.Context, cfg *config.Config) (auth.Store, func(), func(context.Context) error, error) {
 	if cfg.DatabaseURL != "" {
 		pg, err := auth.NewPostgresStore(ctx, cfg.DatabaseURL)
 		if err != nil {
-			return nil, nil, fmt.Errorf("database: %w", err)
+			return nil, nil, nil, fmt.Errorf("database: %w", err)
 		}
-		return auth.NewCachedStore(pg, time.Minute, 10*time.Second, 100_000), pg.Close, nil
+		return auth.NewCachedStore(pg, time.Minute, 10*time.Second, 100_000), pg.Close, pg.Ping, nil
 	}
 	if cfg.KeysFile == "" {
-		return nil, nil, errors.New("set database_url (control plane) or keys_file (standalone)")
+		return nil, nil, nil, errors.New("set database_url (control plane) or keys_file (standalone)")
 	}
 	st, err := auth.LoadStatic(cfg.KeysFile)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return st, func() {}, nil
+	return st, func() {}, nil, nil
 }
 
 // subscribeInvalidations drops cached keys when the control plane changes them, so a
