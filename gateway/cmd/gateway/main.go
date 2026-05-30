@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -43,6 +44,18 @@ func main() {
 	}
 }
 
+func newLogger() *slog.Logger {
+	var level slog.Level
+	if err := level.UnmarshalText([]byte(os.Getenv("SLUICE_LOG_LEVEL"))); err != nil {
+		level = slog.LevelInfo // unset or unknown: info
+	}
+	opts := &slog.HandlerOptions{Level: level}
+	if strings.EqualFold(os.Getenv("SLUICE_LOG_FORMAT"), "text") {
+		return slog.New(slog.NewTextHandler(os.Stderr, opts))
+	}
+	return slog.New(slog.NewJSONHandler(os.Stderr, opts))
+}
+
 func run() error {
 	configPath := flag.String("config", os.Getenv("SLUICE_CONFIG"), "path to the YAML config file")
 	showVersion := flag.Bool("version", false, "print the version and exit")
@@ -51,7 +64,7 @@ func run() error {
 		fmt.Println(version)
 		return nil
 	}
-	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	log := newLogger()
 	slog.SetDefault(log)
 
 	cfg, err := config.Load(*configPath)
