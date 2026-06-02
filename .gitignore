@@ -2,5 +2,13 @@
 *.exe
 *.prof
 /gateway/gateway
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.db
 # Local config and secrets
 .env
