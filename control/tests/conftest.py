@@ -2,6 +2,7 @@ from collections.abc import AsyncIterator
 
 import pytest
 
+import sluice_control.models  # noqa: F401  (registers the tables on db.Base)
 from sluice_control import db
 from sluice_control.config import get_settings
 
