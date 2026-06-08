@@ -1,10 +1,16 @@
+import os
 from collections.abc import AsyncIterator
 
+import httpx
 import pytest
+
+os.environ["SLUICE_ADMIN_TOKEN"] = "test-token"
 
 import sluice_control.models  # noqa: F401  (registers the tables on db.Base)
 from sluice_control import db
 from sluice_control.config import get_settings
+
+ADMIN = {"Authorization": "Bearer test-token"}
 
 
 @pytest.fixture(autouse=True)
@@ -17,3 +23,12 @@ async def database(tmp_path, monkeypatch) -> AsyncIterator[None]:
     yield
     await db.dispose()
     get_settings.cache_clear()
+
+
+@pytest.fixture
+async def client() -> AsyncIterator[httpx.AsyncClient]:
+    from sluice_control.main import create_app
+
+    app = create_app()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+        yield c

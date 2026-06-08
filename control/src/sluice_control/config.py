@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -10,6 +11,7 @@ class Settings(BaseSettings):
 
     env: str = "development"
     database_url: str = "sqlite+aiosqlite:///./sluice.db"
+    admin_token: SecretStr = SecretStr("change-me")
 
     @property
     def is_production(self) -> bool:
