@@ -1,5 +1,5 @@
 """Admin API routers."""
 
-from sluice_control.api import tenants
+from sluice_control.api import keys, tenants
 
-routers = [tenants.router]
+routers = [tenants.router, keys.router]

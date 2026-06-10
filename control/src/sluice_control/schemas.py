@@ -33,3 +33,29 @@ class TenantOut(BaseModel):
     redact_pii: bool
     disabled: bool
     created_at: datetime
+
+
+class KeyIn(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    rpm: int | None = Field(default=None, ge=1)
+    tpm: int | None = Field(default=None, ge=1)
+    allowed_models: list[str] | None = None
+
+
+class KeyOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    tenant_id: uuid.UUID
+    name: str
+    prefix: str
+    rpm: int | None
+    tpm: int | None
+    allowed_models: list[str] | None
+    active: bool
+    revoked_at: datetime | None
+    created_at: datetime
+
+
+class KeyCreated(KeyOut):
+    key: str = Field(description="The full key. It is shown only once.")

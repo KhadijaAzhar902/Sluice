@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
+from sluice_control import redis_client
 from sluice_control.api.deps import Session, tenant_or_404
 from sluice_control.models import Tenant
 from sluice_control.schemas import TenantIn, TenantOut, TenantUpdate
@@ -70,6 +71,8 @@ async def update_tenant(tenant_id: uuid.UUID, body: TenantUpdate, session: Sessi
     for name, value in fields.items():
         setattr(t, name, value)
     await session.commit()
+    # Limits, budget, PII policy and disabled state are cached by the gateways.
+    await redis_client.invalidate()
     return to_out(t)
 
 
@@ -78,3 +81,4 @@ async def delete_tenant(tenant_id: uuid.UUID, session: Session) -> None:
     t = await tenant_or_404(session, tenant_id)
     await session.delete(t)
     await session.commit()
+    await redis_client.invalidate()

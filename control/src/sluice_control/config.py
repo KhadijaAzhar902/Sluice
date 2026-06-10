@@ -11,6 +11,7 @@ class Settings(BaseSettings):
 
     env: str = "development"
     database_url: str = "sqlite+aiosqlite:///./sluice.db"
+    redis_url: str = "redis://localhost:6379/0"
     admin_token: SecretStr = SecretStr("change-me")
 
     @property

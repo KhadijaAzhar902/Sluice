@@ -1,13 +1,14 @@
 import os
 from collections.abc import AsyncIterator
 
+import fakeredis
 import httpx
 import pytest
 
 os.environ["SLUICE_ADMIN_TOKEN"] = "test-token"
 
 import sluice_control.models  # noqa: F401  (registers the tables on db.Base)
-from sluice_control import db
+from sluice_control import db, redis_client
 from sluice_control.config import get_settings
 
 ADMIN = {"Authorization": "Bearer test-token"}
@@ -23,6 +24,14 @@ async def database(tmp_path, monkeypatch) -> AsyncIterator[None]:
     yield
     await db.dispose()
     get_settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def redis() -> fakeredis.FakeAsyncRedis:
+    client = fakeredis.FakeAsyncRedis(decode_responses=True)
+    redis_client.set_redis(client)
+    yield client
+    redis_client.set_redis(None)
 
 
 @pytest.fixture
