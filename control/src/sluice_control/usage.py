@@ -1,0 +1,180 @@
+"""Usage ingestion (from the gateway's Redis stream) and analytics queries."""
+
+import json
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from sluice_control.models import RequestLog, UsageHourly
+
+
+@dataclass(frozen=True)
+class Event:
+    request_id: str
+    ts: datetime
+    tenant_id: str
+    key_id: str
+    route: str
+    provider: str
+    model: str
+    status: int
+    error: str
+    stream: bool
+    cache_hit: bool
+    input_tokens: int
+    output_tokens: int
+    cost_micros: int
+    latency_ms: int
+    ttft_ms: int
+    failovers: int
+    stop_reason: str
+    redactions: int
+
+    @classmethod
+    def parse(cls, raw: str | bytes) -> "Event":
+        d: dict[str, Any] = json.loads(raw)
+        ts = datetime.fromisoformat(d["ts"].replace("Z", "+00:00"))
+        return cls(
+            request_id=d["request_id"],
+            ts=ts.astimezone(UTC),
+            tenant_id=d.get("tenant_id", ""),
+            key_id=d.get("key_id", ""),
+            route=d.get("route", "")[:100],
+            provider=d.get("provider", ""),
+            model=d.get("model", ""),
+            status=int(d.get("status", 0)),
+            error=d.get("error", "")[:500],
+            stream=bool(d.get("stream", False)),
+            cache_hit=bool(d.get("cache_hit", False)),
+            input_tokens=int(d.get("input_tokens", 0)),
+            output_tokens=int(d.get("output_tokens", 0)),
+            cost_micros=int(d.get("cost_micros", 0)),
+            latency_ms=int(d.get("latency_ms", 0)),
+            ttft_ms=int(d.get("ttft_ms", 0)),
+            failovers=int(d.get("failovers", 0)),
+            stop_reason=d.get("stop_reason", ""),
+            redactions=int(d.get("redactions", 0)),
+        )
+
+
+def dialect(session: AsyncSession) -> str:
+    return session.get_bind().dialect.name
+
+
+def _insert(session: AsyncSession, table: Any) -> Any:
+    return (postgresql if dialect(session) == "postgresql" else sqlite).insert(table)
+
+
+async def ingest(session: AsyncSession, events: Sequence[Event]) -> int:
+    """Store events and add them to the hourly rollups. Events already stored (a
+    redelivery after a crash) are skipped, so ingestion is idempotent. Returns the
+    number of new events."""
+    if not events:
+        return 0
+    new = 0
+    for ev in events:
+        stmt = (
+            _insert(session, RequestLog)
+            .values(
+                request_id=ev.request_id,
+                ts=ev.ts,
+                tenant_id=ev.tenant_id,
+                key_id=ev.key_id,
+                route=ev.route,
+                provider=ev.provider,
+                model=ev.model,
+                status=ev.status,
+                error=ev.error,
+                stream=ev.stream,
+                cache_hit=ev.cache_hit,
+                input_tokens=ev.input_tokens,
+                output_tokens=ev.output_tokens,
+                cost_micros=ev.cost_micros,
+                latency_ms=ev.latency_ms,
+                ttft_ms=ev.ttft_ms,
+                failovers=ev.failovers,
+                stop_reason=ev.stop_reason,
+                redactions=ev.redactions,
+            )
+            .on_conflict_do_nothing(index_elements=["request_id"])
+            .returning(RequestLog.request_id)
+        )
+        if (await session.execute(stmt)).scalar_one_or_none() is None:
+            continue
+        new += 1
+        hour = ev.ts.replace(minute=0, second=0, microsecond=0)
+        values = {
+            "requests": 1,
+            "errors": int(ev.status >= 400),
+            "cache_hits": int(ev.cache_hit),
+            "failovers": ev.failovers,
+            "input_tokens": ev.input_tokens,
+            "output_tokens": ev.output_tokens,
+            "cost_micros": ev.cost_micros,
+            "latency_ms_sum": ev.latency_ms,
+        }
+        up = _insert(session, UsageHourly).values(
+            hour=hour, tenant_id=ev.tenant_id, key_id=ev.key_id, route=ev.route, model=ev.model, **values
+        )
+        up = up.on_conflict_do_update(
+            index_elements=["hour", "tenant_id", "key_id", "route", "model"],
+            set_={k: getattr(UsageHourly, k) + getattr(up.excluded, k) for k in values},
+        )
+        await session.execute(up)
+    await session.commit()
+    return new
+
+
+GROUPS = {
+    "tenant": UsageHourly.tenant_id,
+    "key": UsageHourly.key_id,
+    "route": UsageHourly.route,
+    "model": UsageHourly.model,
+}
+
+
+def _window(q: Any, since: datetime, tenant_id: str | None) -> Any:
+    q = q.where(UsageHourly.hour >= since.replace(minute=0, second=0, microsecond=0))
+    if tenant_id:
+        q = q.where(UsageHourly.tenant_id == tenant_id)
+    return q
+
+
+async def summary(
+    session: AsyncSession, since: datetime, group_by: str, tenant_id: str | None = None
+) -> list[dict[str, Any]]:
+    col = GROUPS[group_by]
+    q = select(
+        col.label("group"),
+        func.sum(UsageHourly.requests),
+        func.sum(UsageHourly.errors),
+        func.sum(UsageHourly.cache_hits),
+        func.sum(UsageHourly.failovers),
+        func.sum(UsageHourly.input_tokens),
+        func.sum(UsageHourly.output_tokens),
+        func.sum(UsageHourly.cost_micros),
+        func.sum(UsageHourly.latency_ms_sum),
+    ).group_by(col)
+    rows = (await session.execute(_window(q, since, tenant_id))).all()
+    out = []
+    for g, req, err, hits, fo, tin, tout, cost, lat in rows:
+        req = int(req or 0)
+        out.append(
+            {
+                "group": g or "-",
+                "requests": req,
+                "errors": int(err or 0),
+                "cache_hits": int(hits or 0),
+                "failovers": int(fo or 0),
+                "input_tokens": int(tin or 0),
+                "output_tokens": int(tout or 0),
+                "cost_usd": int(cost or 0) / 1e6,
+                "avg_latency_ms": round(int(lat or 0) / req, 1) if req else 0.0,
+            }
+        )
+    return sorted(out, key=lambda r: (-r["cost_usd"], -r["requests"], r["group"]))
