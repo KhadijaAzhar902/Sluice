@@ -7,6 +7,7 @@ from redis.asyncio import Redis
 from sluice_control.config import get_settings
 
 INVALIDATE_CHANNEL = "sluice:keys:invalidate"
+USAGE_STREAM = "sluice:usage"
 
 _client: Redis | None = None
 

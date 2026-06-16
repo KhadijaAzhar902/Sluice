@@ -1,5 +1,6 @@
-"""FastAPI application: the admin API."""
+"""FastAPI application: admin API and background workers."""
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -7,7 +8,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Response
 from sqlalchemy import text
 
-from sluice_control import __version__, db
+from sluice_control import __version__, consumer, db
 from sluice_control.api import routers
 from sluice_control.config import get_settings
 from sluice_control.redis_client import get_redis
@@ -21,9 +22,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # Development convenience; production schemas come from Alembic migrations.
         async with db.engine().begin() as conn:
             await conn.run_sync(db.Base.metadata.create_all)
+    stop = asyncio.Event()
+    tasks: list[asyncio.Task[None]] = []
+    if settings.run_consumer:
+        tasks.append(asyncio.create_task(consumer.run(get_redis(), settings.consumer_name, stop)))
     try:
         yield
     finally:
+        stop.set()
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         await db.dispose()
 
 

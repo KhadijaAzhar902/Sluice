@@ -1,7 +1,8 @@
 import json
 from datetime import UTC, datetime, timedelta
 
-from sluice_control import db, usage
+from sluice_control import consumer, db, usage
+from sluice_control.redis_client import USAGE_STREAM
 
 
 def event(i: int, **kw) -> dict:
@@ -39,3 +40,14 @@ async def test_ingest_is_idempotent_and_rolls_up():
     assert opus["requests"] == 10 and opus["input_tokens"] == 1000 and opus["cost_usd"] == 0.014
     sonnet = next(r for r in rows if r["group"] == "claude-sonnet-5-5")
     assert sonnet["errors"] == 1
+
+
+async def test_consumer_reads_stream_and_acks(redis):
+    await consumer.ensure_group(redis)
+    for i in range(3):
+        await redis.xadd(USAGE_STREAM, {"e": json.dumps(event(i))})
+    await redis.xadd(USAGE_STREAM, {"e": "not json"})
+    assert await consumer.process_once(redis, "c1", block_ms=10) == 3
+    pending = await redis.xpending(USAGE_STREAM, consumer.GROUP)
+    assert pending["pending"] == 0, "every message, even a malformed one, is acknowledged"
+    assert await consumer.process_once(redis, "c1", block_ms=10) == 0

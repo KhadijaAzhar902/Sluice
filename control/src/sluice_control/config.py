@@ -13,6 +13,8 @@ class Settings(BaseSettings):
     database_url: str = "sqlite+aiosqlite:///./sluice.db"
     redis_url: str = "redis://localhost:6379/0"
     admin_token: SecretStr = SecretStr("change-me")
+    consumer_name: str = "control-1"
+    run_consumer: bool = True
 
     @property
     def is_production(self) -> bool:

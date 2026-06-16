@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 os.environ["SLUICE_ADMIN_TOKEN"] = "test-token"
+os.environ["SLUICE_RUN_CONSUMER"] = "false"
 
 import sluice_control.models  # noqa: F401  (registers the tables on db.Base)
 from sluice_control import db, redis_client
