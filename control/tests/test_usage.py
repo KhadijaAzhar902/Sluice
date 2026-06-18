@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 
 from sluice_control import consumer, db, usage
 from sluice_control.redis_client import USAGE_STREAM
+from tests.conftest import ADMIN
 
 
 def event(i: int, **kw) -> dict:
@@ -42,6 +43,17 @@ async def test_ingest_is_idempotent_and_rolls_up():
     assert sonnet["errors"] == 1
 
 
+async def test_latency_percentiles_ignore_errors_and_cache_hits():
+    evs = [event(i, latency_ms=(i + 1) * 10) for i in range(100)]
+    evs.append(event(200, latency_ms=99999, status=500))
+    evs.append(event(201, latency_ms=99999, cache_hit=True))
+    async with db.sessions()() as s:
+        await usage.ingest(s, [usage.Event.parse(json.dumps(e)) for e in evs])
+        lat = await usage.latency(s, datetime.now(UTC) - timedelta(hours=1))
+    assert lat["requests"] == 100
+    assert 490 <= lat["p50_ms"] <= 510 and 940 <= lat["p95_ms"] <= 960 and lat["p99_ms"] <= 1000
+
+
 async def test_consumer_reads_stream_and_acks(redis):
     await consumer.ensure_group(redis)
     for i in range(3):
@@ -51,3 +63,17 @@ async def test_consumer_reads_stream_and_acks(redis):
     pending = await redis.xpending(USAGE_STREAM, consumer.GROUP)
     assert pending["pending"] == 0, "every message, even a malformed one, is acknowledged"
     assert await consumer.process_once(redis, "c1", block_ms=10) == 0
+
+
+async def test_usage_api(client):
+    async with db.sessions()() as s:
+        await usage.ingest(
+            s, [usage.Event.parse(json.dumps(event(i, stream=True, ttft_ms=50))) for i in range(5)]
+        )
+    r = await client.get("/api/usage/summary?hours=24&group_by=route", headers=ADMIN)
+    assert r.status_code == 200 and r.json()[0]["group"] == "smart" and r.json()[0]["requests"] == 5
+    ts = (await client.get("/api/usage/timeseries", headers=ADMIN)).json()
+    assert sum(p["requests"] for p in ts) == 5
+    lat = (await client.get("/api/usage/latency", headers=ADMIN)).json()
+    assert lat["p95_ttft_ms"] == 50
+    assert (await client.get("/api/usage/summary?group_by=nope", headers=ADMIN)).status_code == 422

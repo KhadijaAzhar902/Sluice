@@ -178,3 +178,73 @@ async def summary(
             }
         )
     return sorted(out, key=lambda r: (-r["cost_usd"], -r["requests"], r["group"]))
+
+
+async def timeseries(
+    session: AsyncSession, since: datetime, tenant_id: str | None = None
+) -> list[dict[str, Any]]:
+    q = select(
+        UsageHourly.hour,
+        func.sum(UsageHourly.requests),
+        func.sum(UsageHourly.errors),
+        func.sum(UsageHourly.cost_micros),
+    ).group_by(UsageHourly.hour)
+    rows = (await session.execute(_window(q, since, tenant_id).order_by(UsageHourly.hour))).all()
+    return [
+        {
+            "hour": h if h.tzinfo else h.replace(tzinfo=UTC),
+            "requests": int(r or 0),
+            "errors": int(e or 0),
+            "cost_usd": int(c or 0) / 1e6,
+        }
+        for h, r, e, c in rows
+    ]
+
+
+def _percentile(sorted_values: list[int], p: float) -> int:
+    if not sorted_values:
+        return 0
+    k = min(len(sorted_values) - 1, max(0, round(p * (len(sorted_values) - 1))))
+    return sorted_values[k]
+
+
+async def latency(session: AsyncSession, since: datetime, tenant_id: str | None = None) -> dict[str, int]:
+    """Latency percentiles of successful, uncached requests."""
+    base = [RequestLog.ts >= since, RequestLog.status == 200, RequestLog.cache_hit.is_(False)]
+    if tenant_id:
+        base.append(RequestLog.tenant_id == tenant_id)
+    if dialect(session) == "postgresql":
+        q = select(
+            func.count(),
+            func.percentile_disc(0.5).within_group(RequestLog.latency_ms),
+            func.percentile_disc(0.95).within_group(RequestLog.latency_ms),
+            func.percentile_disc(0.99).within_group(RequestLog.latency_ms),
+        ).where(*base)
+        n, p50, p95, p99 = (await session.execute(q)).one()
+        ttft = (
+            await session.execute(
+                select(func.percentile_disc(0.95).within_group(RequestLog.ttft_ms)).where(
+                    *base, RequestLog.stream.is_(True)
+                )
+            )
+        ).scalar()
+        return {
+            "requests": int(n),
+            "p50_ms": int(p50 or 0),
+            "p95_ms": int(p95 or 0),
+            "p99_ms": int(p99 or 0),
+            "p95_ttft_ms": int(ttft or 0),
+        }
+    values = sorted((await session.execute(select(RequestLog.latency_ms).where(*base))).scalars())
+    ttfts = sorted(
+        (
+            await session.execute(select(RequestLog.ttft_ms).where(*base, RequestLog.stream.is_(True)))
+        ).scalars()
+    )
+    return {
+        "requests": len(values),
+        "p50_ms": _percentile(values, 0.5),
+        "p95_ms": _percentile(values, 0.95),
+        "p99_ms": _percentile(values, 0.99),
+        "p95_ttft_ms": _percentile(ttfts, 0.95),
+    }

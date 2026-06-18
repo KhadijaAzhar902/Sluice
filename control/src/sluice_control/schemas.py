@@ -59,3 +59,30 @@ class KeyOut(BaseModel):
 
 class KeyCreated(KeyOut):
     key: str = Field(description="The full key. It is shown only once.")
+
+
+class UsageRow(BaseModel):
+    group: str
+    requests: int
+    errors: int
+    cache_hits: int
+    failovers: int
+    input_tokens: int
+    output_tokens: int
+    cost_usd: float
+    avg_latency_ms: float
+
+
+class UsagePoint(BaseModel):
+    hour: datetime
+    requests: int
+    errors: int
+    cost_usd: float
+
+
+class LatencySummary(BaseModel):
+    requests: int
+    p50_ms: int
+    p95_ms: int
+    p99_ms: int
+    p95_ttft_ms: int
