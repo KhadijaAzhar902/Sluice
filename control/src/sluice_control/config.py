@@ -2,7 +2,7 @@
 
 from functools import lru_cache
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     database_url: str = "sqlite+aiosqlite:///./sluice.db"
     redis_url: str = "redis://localhost:6379/0"
     admin_token: SecretStr = SecretStr("change-me")
+    usage_retention_days: int = Field(default=30, ge=1)
     consumer_name: str = "control-1"
     run_consumer: bool = True
 

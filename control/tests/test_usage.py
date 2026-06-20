@@ -54,6 +54,15 @@ async def test_latency_percentiles_ignore_errors_and_cache_hits():
     assert 490 <= lat["p50_ms"] <= 510 and 940 <= lat["p95_ms"] <= 960 and lat["p99_ms"] <= 1000
 
 
+async def test_purge_keeps_rollups():
+    old = event(1, ts=(datetime.now(UTC) - timedelta(days=40)).isoformat())
+    async with db.sessions()() as s:
+        await usage.ingest(s, [usage.Event.parse(json.dumps(old)), usage.Event.parse(json.dumps(event(2)))])
+        assert await usage.purge(s, 30) == 1
+        rows = await usage.summary(s, datetime.now(UTC) - timedelta(days=60), "tenant")
+    assert rows[0]["requests"] == 2
+
+
 async def test_consumer_reads_stream_and_acks(redis):
     await consumer.ensure_group(redis)
     for i in range(3):

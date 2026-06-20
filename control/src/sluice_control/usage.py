@@ -3,10 +3,10 @@
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -128,6 +128,14 @@ async def ingest(session: AsyncSession, events: Sequence[Event]) -> int:
         await session.execute(up)
     await session.commit()
     return new
+
+
+async def purge(session: AsyncSession, older_than_days: int) -> int:
+    """Delete request rows past retention. Rollups are kept."""
+    cutoff = datetime.now(UTC) - timedelta(days=older_than_days)
+    result = await session.execute(delete(RequestLog).where(RequestLog.ts < cutoff))
+    await session.commit()
+    return int(result.rowcount or 0)  # type: ignore[attr-defined]
 
 
 GROUPS = {

@@ -1,6 +1,7 @@
 """FastAPI application: admin API and background workers."""
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -8,10 +9,26 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Response
 from sqlalchemy import text
 
-from sluice_control import __version__, consumer, db
+from sluice_control import __version__, consumer, db, usage
 from sluice_control.api import routers
 from sluice_control.config import get_settings
 from sluice_control.redis_client import get_redis
+
+log = logging.getLogger("sluice_control")
+
+
+async def retention_loop(stop: asyncio.Event) -> None:
+    settings = get_settings()
+    while not stop.is_set():
+        try:
+            async with db.sessions()() as session:
+                removed = await usage.purge(session, settings.usage_retention_days)
+            if removed:
+                log.info("purged %d request rows past retention", removed)
+        except Exception:
+            log.exception("retention purge failed")
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), timeout=3600)
 
 
 @asynccontextmanager
@@ -23,7 +40,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         async with db.engine().begin() as conn:
             await conn.run_sync(db.Base.metadata.create_all)
     stop = asyncio.Event()
-    tasks: list[asyncio.Task[None]] = []
+    tasks = [asyncio.create_task(retention_loop(stop))]
     if settings.run_consumer:
         tasks.append(asyncio.create_task(consumer.run(get_redis(), settings.consumer_name, stop)))
     try:
