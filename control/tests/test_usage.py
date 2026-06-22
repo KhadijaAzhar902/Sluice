@@ -86,3 +86,17 @@ async def test_usage_api(client):
     lat = (await client.get("/api/usage/latency", headers=ADMIN)).json()
     assert lat["p95_ttft_ms"] == 50
     assert (await client.get("/api/usage/summary?group_by=nope", headers=ADMIN)).status_code == 422
+
+
+async def test_reconcile_restores_lost_spend_counters(redis):
+    async with db.sessions()() as s:
+        await usage.ingest(
+            s, [usage.Event.parse(json.dumps(event(i, tenant_id="t9", cost_micros=500))) for i in range(4)]
+        )
+        # Redis lost its data: the counter is gone.
+        assert await usage.reconcile_spend(s, redis) == 1
+        assert int(await redis.get(usage.spend_key("t9"))) == 2000
+        # A higher live value (charges not yet ingested) is never lowered.
+        await redis.set(usage.spend_key("t9"), 9000)
+        assert await usage.reconcile_spend(s, redis) == 0
+        assert int(await redis.get(usage.spend_key("t9"))) == 9000

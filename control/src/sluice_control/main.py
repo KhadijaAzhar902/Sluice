@@ -31,6 +31,20 @@ async def retention_loop(stop: asyncio.Event) -> None:
             await asyncio.wait_for(stop.wait(), timeout=3600)
 
 
+async def reconcile_loop(stop: asyncio.Event) -> None:
+    """Keep the gateway's live spend counters at least as high as recorded usage."""
+    while not stop.is_set():
+        try:
+            async with db.sessions()() as session:
+                raised = await usage.reconcile_spend(session, get_redis())
+            if raised:
+                log.warning("restored %d tenant spend counters in Redis from recorded usage", raised)
+        except Exception:
+            log.exception("spend reconciliation failed")
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), timeout=300)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
@@ -40,7 +54,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         async with db.engine().begin() as conn:
             await conn.run_sync(db.Base.metadata.create_all)
     stop = asyncio.Event()
-    tasks = [asyncio.create_task(retention_loop(stop))]
+    tasks = [asyncio.create_task(retention_loop(stop)), asyncio.create_task(reconcile_loop(stop))]
     if settings.run_consumer:
         tasks.append(asyncio.create_task(consumer.run(get_redis(), settings.consumer_name, stop)))
     try:

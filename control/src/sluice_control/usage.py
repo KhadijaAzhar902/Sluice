@@ -256,3 +256,55 @@ async def latency(session: AsyncSession, since: datetime, tenant_id: str | None 
         "p99_ms": _percentile(values, 0.99),
         "p95_ttft_ms": _percentile(ttfts, 0.95),
     }
+
+
+async def month_spend(session: AsyncSession, tenant_id: str) -> float:
+    now = datetime.now(UTC)
+    start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    q = select(func.coalesce(func.sum(UsageHourly.cost_micros), 0)).where(
+        UsageHourly.tenant_id == tenant_id, UsageHourly.hour >= start
+    )
+    return int((await session.execute(q)).scalar_one()) / 1e6
+
+
+def spend_key(tenant_id: str, now: datetime | None = None) -> str:
+    """The gateway's live spend counter for a tenant this month (see ratelimit/redis.go)."""
+    now = now or datetime.now(UTC)
+    return f"sluice:spend:{tenant_id}:{now:%Y%m}"
+
+
+async def reconcile_spend(session: AsyncSession, redis: Any) -> int:
+    """Raise each tenant's live spend counter in Redis to at least the spend recorded in
+    PostgreSQL, so budgets survive a Redis restart or data loss. Counters are only ever
+    raised, never lowered, and the update is an optimistic transaction so a concurrent
+    increment by a gateway is never lost. Returns the number of counters raised."""
+    from redis.exceptions import WatchError
+
+    now = datetime.now(UTC)
+    start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    q = (
+        select(UsageHourly.tenant_id, func.sum(UsageHourly.cost_micros))
+        .where(UsageHourly.hour >= start)
+        .group_by(UsageHourly.tenant_id)
+    )
+    raised = 0
+    for tenant_id, recorded in (await session.execute(q)).all():
+        recorded = int(recorded or 0)
+        if recorded <= 0:
+            continue
+        key = spend_key(tenant_id, now)
+        for _ in range(5):
+            async with redis.pipeline(transaction=True) as pipe:
+                try:
+                    await pipe.watch(key)
+                    live = int(await pipe.get(key) or 0)
+                    if live >= recorded:
+                        break
+                    pipe.multi()
+                    pipe.set(key, recorded, ex=40 * 24 * 3600)
+                    await pipe.execute()
+                    raised += 1
+                    break
+                except WatchError:
+                    continue  # a gateway charged in between: look again
+    return raised
