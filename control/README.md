@@ -11,4 +11,4 @@ uv pip install -e ".[dev]"
 ```
 
 Settings come from `SLUICE_`-prefixed environment variables (see `src/sluice_control/config.py`).
-See the repository's `docs/` for the API and operations.
+`sluice --help` lists the CLI commands. See the repository's `docs/` for the API and operations.
