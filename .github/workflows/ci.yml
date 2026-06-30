@@ -30,3 +30,31 @@ jobs:
       - run: .venv/bin/ruff format --check src tests migrations
       - run: .venv/bin/mypy src
       - run: .venv/bin/pytest -q
+
+  contract:
+    # The gateway reads tables the control plane's migrations create.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env: {POSTGRES_USER: sluice, POSTGRES_PASSWORD: sluice, POSTGRES_DB: sluice}
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U sluice" --health-interval 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-go@v5
+        with: {go-version-file: gateway/go.mod, cache-dependency-path: gateway/go.sum}
+      - name: Migrate up, check, down, up
+        working-directory: control
+        env: {SLUICE_DATABASE_URL: "postgresql+asyncpg://sluice:sluice@localhost:5432/sluice"}
+        run: |
+          uv venv --python 3.13 && uv pip install -e .
+          .venv/bin/alembic upgrade head
+          .venv/bin/alembic check
+          .venv/bin/alembic downgrade base
+          .venv/bin/alembic upgrade head
+      - name: Gateway key lookup against the migrated schema
+        working-directory: gateway
+        env: {SLUICE_TEST_DATABASE_URL: "postgres://sluice:sluice@localhost:5432/sluice"}
+        run: go test -count=1 -run Postgres -v ./internal/auth/
