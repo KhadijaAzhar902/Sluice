@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Overview{% endblock %}
+{% block body %}
+<h2>Last 24 hours</h2>
+<div class="grid">
+  <div class="card"><div class="label">Requests</div><div class="stat">{{ "{:,}".format(totals.requests) }}</div></div>
+  <div class="card"><div class="label">Error rate</div>
+    <div class="stat {% if totals.requests and totals.errors / totals.requests > 0.02 %}bad{% endif %}">
+      {{ "%.2f"|format(100 * totals.errors / totals.requests if totals.requests else 0) }}%</div></div>
+  <div class="card"><div class="label">Spend</div><div class="stat">{{ totals.cost|money }}</div></div>
+  <div class="card"><div class="label">Cache hits</div><div class="stat">{{ "{:,}".format(totals.cache_hits) }}</div></div>
+  <div class="card"><div class="label">Latency p50 / p95 / p99</div>
+    <div class="stat">{{ latency.p50_ms }} / {{ latency.p95_ms }} / {{ latency.p99_ms }} <span class="label">ms</span></div></div>
+  <div class="card"><div class="label">Time to first token p95</div><div class="stat">{{ latency.p95_ttft_ms }} <span class="label">ms</span></div></div>
+</div>
+<div class="card">
+  <div class="label">Requests per hour (errors in red)</div>
+  <svg viewBox="0 0 100 40" preserveAspectRatio="none" style="width:100%;height:160px" role="img" aria-label="Requests per hour">
+    {% for b in chart %}
+    <rect class="bar" x="{{ b.x }}" y="{{ 40 - b.h * 0.4 }}" width="{{ b.w }}" height="{{ b.h * 0.4 }}" rx="0.3">
+      <title>{{ b.hour.strftime("%H:00") }} UTC: {{ b.requests }} requests, {{ b.errors }} errors</title></rect>
+    {% if b.errors and b.requests %}<rect class="err" x="{{ b.x }}" y="{{ 40 - b.h * 0.4 * b.errors / b.requests }}" width="{{ b.w }}" height="{{ b.h * 0.4 * b.errors / b.requests }}"/>{% endif %}
+    {% endfor %}
+  </svg>
+</div>
+{% for title, rows in [("By model", by_model), ("By tenant", by_tenant)] %}
+<div class="card">
+  <h3>{{ title }}</h3>
+  {% if rows %}
+  <table>
+    <tr><th></th><th class="n">Requests</th><th class="n">Errors</th><th class="n">Cache hits</th><th class="n">Failovers</th><th class="n">Tokens in / out</th><th class="n">Avg latency</th><th class="n">Spend</th></tr>
+    {% for r in rows %}
+    <tr><td>{{ r.group }}</td><td class="n">{{ "{:,}".format(r.requests) }}</td><td class="n">{{ r.errors }}</td><td class="n">{{ r.cache_hits }}</td>
+      <td class="n">{{ r.failovers }}</td><td class="n">{{ "{:,}".format(r.input_tokens) }} / {{ "{:,}".format(r.output_tokens) }}</td>
+      <td class="n">{{ r.avg_latency_ms }} ms</td><td class="n">{{ r.cost_usd|money }}</td></tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="muted">No traffic yet.</p>{% endif %}
+</div>
+{% endfor %}
+{% endblock %}

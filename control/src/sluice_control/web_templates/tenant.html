@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}{{ t.name }}{% endblock %}
+{% block body %}
+<h2>{{ t.name }}</h2>
+<div class="grid">
+  <div class="card"><div class="label">Spend this month</div><div class="stat">{{ spent|money }}</div></div>
+  <div class="card"><div class="label">Budget</div><div class="stat">{{ (t.monthly_budget_micros / 1e6)|money if t.monthly_budget_micros is not none else "none" }}</div></div>
+  <div class="card"><div class="label">Limits</div><div class="stat">{{ t.rpm or "default" }} <span class="label">rpm</span></div></div>
+  <div class="card"><div class="label">PII</div><div class="stat">{{ "masked" if t.redact_pii else "passed" }}</div></div>
+</div>
+<div class="card" id="keys">{% include "_keys.html" %}</div>
+<div class="card">
+  <h3>Last 30 days by model alias</h3>
+  {% if by_route %}
+  <table>
+    <tr><th></th><th class="n">Requests</th><th class="n">Errors</th><th class="n">Tokens in / out</th><th class="n">Spend</th></tr>
+    {% for r in by_route %}<tr><td>{{ r.group }}</td><td class="n">{{ "{:,}".format(r.requests) }}</td><td class="n">{{ r.errors }}</td>
+      <td class="n">{{ "{:,}".format(r.input_tokens) }} / {{ "{:,}".format(r.output_tokens) }}</td><td class="n">{{ r.cost_usd|money }}</td></tr>{% endfor %}
+  </table>
+  {% else %}<p class="muted">No traffic yet.</p>{% endif %}
+</div>
+{% endblock %}

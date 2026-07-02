@@ -1,4 +1,4 @@
-"""FastAPI application: admin API and background workers."""
+"""FastAPI application: admin API, dashboard and background workers."""
 
 import asyncio
 import contextlib
@@ -13,6 +13,7 @@ from sluice_control import __version__, consumer, db, usage
 from sluice_control.api import routers
 from sluice_control.config import get_settings
 from sluice_control.redis_client import get_redis
+from sluice_control.web import router as web_router
 
 log = logging.getLogger("sluice_control")
 
@@ -76,6 +77,7 @@ def create_app() -> FastAPI:
     )
     for r in routers:
         app.include_router(r)
+    app.include_router(web_router)
 
     @app.api_route("/health", methods=["GET", "HEAD"], tags=["health"])
     async def health(response: Response) -> dict[str, str]:

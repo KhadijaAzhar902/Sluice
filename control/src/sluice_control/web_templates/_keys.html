@@ -1,0 +1,16 @@
+<h3>API keys</h3>
+{% if new_key %}
+<div class="key">New key, shown only now. Copy it:<br><code>{{ new_key }}</code></div>
+{% endif %}
+<table>
+  <tr><th>Name</th><th>Key</th><th>Created</th><th>Status</th><th></th></tr>
+  {% for k in keys %}
+  <tr><td>{{ k.name }}</td><td><code>{{ k.prefix }}…</code></td><td>{{ k.created_at.strftime("%Y-%m-%d") }}</td>
+    <td>{% if k.active %}active{% else %}<span class="muted">revoked</span>{% endif %}</td>
+    <td>{% if k.active %}<form method="post" action="/keys/{{ k.id }}/revoke" data-swap="#keys" data-confirm="Revoke {{ k.name }}? Apps using it stop working at once.">
+      <button class="ghost">Revoke</button></form>{% endif %}</td></tr>
+  {% else %}<tr><td colspan="5" class="muted">No keys yet.</td></tr>{% endfor %}
+</table>
+<form method="post" action="/tenants/{{ t.id }}/keys" data-swap="#keys" style="margin-top:1rem">
+  <input name="name" placeholder="key name, e.g. backend-prod" required> <button>Create key</button>
+</form>

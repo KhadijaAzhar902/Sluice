@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}Sign in{% endblock %}
+{% block header %}{% endblock %}
+{% block body %}
+<div class="card" style="max-width:380px;margin:12vh auto">
+  <h2>Sluice control plane</h2>
+  <form method="post" action="/login">
+    <p><input type="password" name="token" placeholder="Admin token" required autofocus style="width:100%"></p>
+    {% if error %}<p class="bad">{{ error }}</p>{% endif %}
+    <button>Sign in</button>
+  </form>
+</div>
+{% endblock %}

@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Sluice{% endblock %} · Sluice</title>
+  <style>
+    :root { --bg:#f7f7f5; --card:#fff; --ink:#1d1d1b; --muted:#6b6b66; --line:#e4e4df; --accent:#2f6f5e; --bad:#b4442c; }
+    @media (prefers-color-scheme: dark) { :root { --bg:#151514; --card:#1e1e1c; --ink:#ececea; --muted:#9d9d97; --line:#33332f; --accent:#6fc2a7; --bad:#e2755c; } }
+    * { box-sizing:border-box } body { margin:0; font:15px/1.5 system-ui, sans-serif; background:var(--bg); color:var(--ink) }
+    header { display:flex; gap:1.5rem; align-items:center; padding:.8rem 2rem; border-bottom:1px solid var(--line); background:var(--card) }
+    header b { font-size:1.1rem } header a { color:var(--muted); text-decoration:none } header a:hover { color:var(--ink) }
+    header form { margin-left:auto } main { max-width:1100px; margin:0 auto; padding:2rem }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:1rem; margin-bottom:1.5rem }
+    .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:1rem 1.2rem; margin-bottom:1.5rem }
+    .grid .card { margin:0 } .stat { font-size:1.6rem; font-weight:600 } .label { color:var(--muted); font-size:.85rem }
+    table { width:100%; border-collapse:collapse } th, td { text-align:left; padding:.45rem .5rem; border-bottom:1px solid var(--line) }
+    th { color:var(--muted); font-weight:500; font-size:.85rem } td.n, th.n { text-align:right; font-variant-numeric:tabular-nums }
+    input, button { font:inherit; padding:.4rem .6rem; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--ink) }
+    button { background:var(--accent); color:#fff; border:0; cursor:pointer } button.ghost { background:none; color:var(--muted); border:1px solid var(--line) }
+    .bad { color:var(--bad) } .muted { color:var(--muted) } code { font-size:.9em }
+    .key { padding:.8rem; border:1px dashed var(--accent); border-radius:8px; word-break:break-all; margin-bottom:1rem }
+    svg rect.bar { fill:var(--accent) } svg rect.err { fill:var(--bad) }
+  </style>
+</head>
+<body>
+{% block header %}
+<header>
+  <b>Sluice</b><a href="/">Overview</a><a href="/tenants">Tenants</a><a href="/docs">API</a>
+  <form method="post" action="/logout"><button class="ghost">Sign out</button></form>
+</header>
+{% endblock %}
+<main>{% block body %}{% endblock %}</main>
+<script>
+// Forms with data-swap post in the background and replace the target's content.
+document.addEventListener("submit", async (e) => {
+  const form = e.target, target = form.dataset.swap && document.querySelector(form.dataset.swap);
+  if (!target) return;
+  e.preventDefault();
+  if (form.dataset.confirm && !confirm(form.dataset.confirm)) return;
+  const resp = await fetch(form.action, { method: "POST", body: new FormData(form) });
+  target.innerHTML = await resp.text();
+});
+</script>
+</body>
+</html>

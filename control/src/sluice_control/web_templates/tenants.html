@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Tenants{% endblock %}
+{% block body %}
+<h2>Tenants</h2>
+<div class="card">
+  <table>
+    <tr><th>Name</th><th class="n">Spend this month</th><th class="n">Budget</th><th>PII</th><th>Status</th></tr>
+    {% for t in tenants %}
+    <tr><td><a href="/tenants/{{ t.id }}">{{ t.name }}</a></td><td class="n">{{ spend[t.id]|money }}</td>
+      <td class="n">{{ (t.monthly_budget_micros / 1e6)|money if t.monthly_budget_micros is not none else "none" }}</td>
+      <td>{{ "masked" if t.redact_pii else "-" }}</td><td>{{ "disabled" if t.disabled else "active" }}</td></tr>
+    {% else %}<tr><td colspan="5" class="muted">No tenants yet.</td></tr>{% endfor %}
+  </table>
+</div>
+<div class="card">
+  <h3>New tenant</h3>
+  <form method="post" action="/tenants">
+    <input name="name" placeholder="name" required pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]*">
+    <input name="budget" placeholder="monthly budget, USD (optional)" inputmode="decimal">
+    <label><input type="checkbox" name="redact" value="1"> mask PII</label>
+    <button>Create</button>
+  </form>
+</div>
+{% endblock %}
