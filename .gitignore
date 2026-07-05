@@ -10,5 +10,6 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 *.db
+eval-results/
 # Local config and secrets
 .env

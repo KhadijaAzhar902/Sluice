@@ -1,10 +1,15 @@
-"""`sluice` command line: manage tenants and keys through the admin API and read usage."""
+"""`sluice` command line: manage tenants and keys through the admin API, read usage,
+and run model evaluations through the gateway."""
 
+import asyncio
 import os
+from pathlib import Path
 from typing import Annotated, Any
 
 import httpx
 import typer
+
+from sluice_control import evals
 
 app = typer.Typer(help="Sluice control plane CLI.", no_args_is_help=True)
 tenants = typer.Typer(help="Tenants.", no_args_is_help=True)
@@ -119,6 +124,35 @@ def usage(
             f"{r['output_tokens']:>12,}{'$' + format(r['cost_usd'], ',.4f'):>12}"
         )
     typer.echo(f"\nlatency p50 {lat['p50_ms']} ms, p95 {lat['p95_ms']} ms, p99 {lat['p99_ms']} ms")
+
+
+@app.command("eval")
+def eval_cmd(
+    dataset: Annotated[Path, typer.Argument(exists=True, dir_okay=False, help="JSON Lines prompt set")],
+    model: Annotated[list[str], typer.Option(help="Model alias to compare (give two or more)")],
+    judge: Annotated[str, typer.Option(help="Model alias that judges the answers")],
+    gateway: Annotated[str, typer.Option(envvar="SLUICE_GATEWAY_URL")] = "http://localhost:8080",
+    key: Annotated[str, typer.Option(envvar="SLUICE_API_KEY", help="Gateway API key")] = "",
+    out: Path = Path("eval-results"),
+    concurrency: int = 8,
+    seed: int = 0,
+) -> None:
+    """Compare model aliases on a prompt set, with a model as the judge."""
+    items = evals.load_dataset(dataset)
+    if len(model) < 2:
+        typer.secho("Give at least two --model options.", fg="red", err=True)
+        raise typer.Exit(2)
+
+    async def go() -> evals.Report:
+        async with httpx.AsyncClient(
+            base_url=gateway, headers={"Authorization": f"Bearer {key}"}, timeout=300
+        ) as c:
+            return await evals.run(c, items, model, judge, concurrency, seed)
+
+    report = asyncio.run(go())
+    md, jl = evals.write_results(report, out)
+    typer.echo(report.markdown())
+    typer.echo(f"Wrote {md} and {jl}")
 
 
 def main() -> None:  # pragma: no cover
