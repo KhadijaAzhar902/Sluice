@@ -49,3 +49,19 @@ func TestKindsAreConfigurable(t *testing.T) {
 		t.Fatal("typo in kinds should be an error")
 	}
 }
+
+func TestStreamRestorerHandlesSplitPlaceholders(t *testing.T) {
+	r, _ := New(nil)
+	s := r.Session()
+	s.Mask("write to bob@example.com")
+	var out strings.Builder
+	sr := s.Stream()
+	for _, chunk := range []string{"Sure, I'll email [EM", "AIL_", "1] today. [not a placeholder", " at all] done ["} {
+		out.WriteString(sr.Write(chunk))
+	}
+	out.WriteString(sr.Flush())
+	want := "Sure, I'll email bob@example.com today. [not a placeholder at all] done ["
+	if out.String() != want {
+		t.Fatalf("got  %q\nwant %q", out.String(), want)
+	}
+}

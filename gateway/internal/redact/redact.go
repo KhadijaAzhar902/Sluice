@@ -156,3 +156,38 @@ func luhn(v string) bool {
 	}
 	return n >= 13 && sum%10 == 0
 }
+
+// StreamRestorer restores placeholders in a streamed answer, where a placeholder may
+// be split across chunks. It holds back text from an unmatched "[" until the
+// placeholder is complete or clearly is not one.
+type StreamRestorer struct {
+	s   *Session
+	buf strings.Builder
+}
+
+// maxPlaceholder is longer than any placeholder we produce.
+const maxPlaceholder = 24
+
+// Stream returns a restorer for streamed text.
+func (s *Session) Stream() *StreamRestorer { return &StreamRestorer{s: s} }
+
+// Write takes the next chunk and returns the text that is safe to emit now.
+func (r *StreamRestorer) Write(chunk string) string {
+	r.buf.WriteString(chunk)
+	text := r.buf.String()
+	cut := len(text)
+	if i := strings.LastIndexByte(text, '['); i >= 0 && !strings.Contains(text[i:], "]") && len(text)-i < maxPlaceholder {
+		cut = i
+	}
+	out := r.s.Restore(text[:cut])
+	r.buf.Reset()
+	r.buf.WriteString(text[cut:])
+	return out
+}
+
+// Flush returns whatever is still held back at the end of the stream.
+func (r *StreamRestorer) Flush() string {
+	out := r.s.Restore(r.buf.String())
+	r.buf.Reset()
+	return out
+}
