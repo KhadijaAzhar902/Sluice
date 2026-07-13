@@ -2,6 +2,7 @@ package server
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -47,17 +48,35 @@ func (s *sink) last() usage.Event {
 	return s.events[len(s.events)-1]
 }
 
+// recorder wraps an upstream handler and keeps the request bodies it received.
+type recorder struct {
+	mu     sync.Mutex
+	h      http.Handler
+	bodies []string
+}
+
+func (r *recorder) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	b, _ := io.ReadAll(req.Body)
+	r.mu.Lock()
+	r.bodies = append(r.bodies, string(b))
+	r.mu.Unlock()
+	req.Body = io.NopCloser(bytes.NewReader(b))
+	r.h.ServeHTTP(w, req)
+}
+
 type env struct {
 	t         *testing.T
 	gw        *httptest.Server
 	primary   *mockllm.Handler
 	secondary *mockllm.Handler
+	rec       *recorder
 	usage     *sink
 	keys      memKeys
 }
 
 const (
 	goodKey  = "sk-sluice-good"
+	piiKey   = "sk-sluice-pii"
 	limitKey = "sk-sluice-limited"
 	smallKey = "sk-sluice-small"
 )
@@ -65,7 +84,8 @@ const (
 func newEnv(t *testing.T, primaryOpts mockllm.Options) *env {
 	t.Helper()
 	e := &env{t: t, primary: mockllm.New(primaryOpts), secondary: mockllm.New(mockllm.Options{Words: 5, Name: "backup"}), usage: &sink{}}
-	up1 := httptest.NewServer(e.primary)
+	e.rec = &recorder{h: e.primary}
+	up1 := httptest.NewServer(e.rec)
 	up2 := httptest.NewServer(e.secondary)
 	t.Cleanup(up1.Close)
 	t.Cleanup(up2.Close)
@@ -80,9 +100,10 @@ func newEnv(t *testing.T, primaryOpts mockllm.Options) *env {
 			{Alias: "cached", CacheTTL: time.Minute, Targets: []config.Target{{Provider: "main", Model: "claude-opus-5-5"}}},
 			{Alias: "solo", Targets: []config.Target{{Provider: "main", Model: "claude-opus-5-5"}}},
 		},
-		Prices:  map[string]config.Price{"claude-opus-5-5": {Input: 4, Output: 20}, "claude-sonnet-5-5": {Input: 2, Output: 10}},
-		Limits:  config.Limits{DefaultRPM: 1000, DefaultTPM: 1_000_000, MaxBodyBytes: 1 << 20, MaxOutputTokens: 8000},
-		Breaker: config.Breaker{FailureThreshold: 100, Cooldown: time.Second},
+		Prices:    map[string]config.Price{"claude-opus-5-5": {Input: 4, Output: 20}, "claude-sonnet-5-5": {Input: 2, Output: 10}},
+		Limits:    config.Limits{DefaultRPM: 1000, DefaultTPM: 1_000_000, MaxBodyBytes: 1 << 20, MaxOutputTokens: 8000},
+		Breaker:   config.Breaker{FailureThreshold: 100, Cooldown: time.Second},
+		Redaction: config.Redaction{Enabled: true},
 	}
 	m := metrics.New()
 	st, err := BuildState(cfg, m)
@@ -93,6 +114,7 @@ func newEnv(t *testing.T, primaryOpts mockllm.Options) *env {
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	e.keys = memKeys{
 		auth.Hash(goodKey):         {ID: "k-good", TenantID: "acme"},
+		auth.Hash(piiKey):          {ID: "k-pii", TenantID: "acme", RedactPII: true},
 		auth.Hash(limitKey):        {ID: "k-lim", TenantID: "acme", RPM: 2, AllowedModels: []string{"smart"}},
 		auth.Hash(smallKey):        {ID: "k-small", TenantID: "tiny", MonthlyBudgetMicros: 1},
 		auth.Hash("sk-sluice-off"): {ID: "k-off", TenantID: "acme", Disabled: true},
@@ -333,6 +355,36 @@ func TestCacheServesRepeatsForFree(t *testing.T) {
 	e.post(goodKey, chat("cached", "what is a gateway"), "X-Sluice-Cache", "off")
 	if e.primary.Calls.Load() != 2 {
 		t.Fatal("X-Sluice-Cache: off did not bypass the cache")
+	}
+}
+
+func TestRedactionHidesPIIFromUpstreamAndRestoresIt(t *testing.T) {
+	e := newEnv(t, mockllm.Options{})
+	resp := e.post(piiKey, chat("smart", "[[echo]] contact jane@corp.example or 4111-1111-1111-1111"))
+	body := decode(t, resp)
+	content := body["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)["content"].(string)
+	if !strings.Contains(content, "jane@corp.example") || !strings.Contains(content, "4111-1111-1111-1111") {
+		t.Fatalf("answer not restored: %q", content)
+	}
+	sent := e.rec.bodies[0]
+	if strings.Contains(sent, "jane@corp.example") || strings.Contains(sent, "4111") || !strings.Contains(sent, "[EMAIL_1]") {
+		t.Fatalf("upstream saw PII: %s", sent)
+	}
+	if ev := e.usage.last(); ev.Redactions != 2 {
+		t.Fatalf("event %+v", ev)
+	}
+	// Streamed answers are restored too.
+	s := e.post(piiKey, chat("smart", "[[echo]] mail jane@corp.example", `,"stream":true`))
+	var text string
+	for _, l := range readSSE(t, s.Body) {
+		if ch, ok := l.data["choices"].([]any); ok && len(ch) > 0 {
+			if d, ok := ch[0].(map[string]any)["delta"].(map[string]any)["content"].(string); ok {
+				text += d
+			}
+		}
+	}
+	if !strings.Contains(text, "jane@corp.example") {
+		t.Fatalf("stream not restored: %q", text)
 	}
 }
 

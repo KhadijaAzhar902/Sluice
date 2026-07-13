@@ -22,6 +22,7 @@ type Config struct {
 	Prices      map[string]Price    `yaml:"prices"`
 	Limits      Limits              `yaml:"limits"`
 	Breaker     Breaker             `yaml:"breaker"`
+	Redaction   Redaction           `yaml:"redaction"`
 	Server      Server              `yaml:"server"`
 }
 
@@ -77,6 +78,12 @@ type Limits struct {
 type Breaker struct {
 	FailureThreshold int           `yaml:"failure_threshold"`
 	Cooldown         time.Duration `yaml:"cooldown"`
+}
+
+// Redaction configures PII masking of prompts before they leave the gateway.
+type Redaction struct {
+	Enabled bool     `yaml:"enabled"`
+	Kinds   []string `yaml:"kinds"` // email, phone, card, ssn, ipv4; empty means all
 }
 
 // Server holds HTTP server timeouts.

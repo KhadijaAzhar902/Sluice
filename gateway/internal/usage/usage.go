@@ -37,6 +37,7 @@ type Event struct {
 	TTFTMS       int64     `json:"ttft_ms,omitempty"`
 	Failovers    int       `json:"failovers"`
 	StopReason   string    `json:"stop_reason,omitempty"`
+	Redactions   int       `json:"redactions,omitempty"`
 }
 
 // Sink receives events.

@@ -14,17 +14,19 @@ import (
 	"sluice/gateway/internal/cache"
 	"sluice/gateway/internal/core"
 	"sluice/gateway/internal/ratelimit"
+	"sluice/gateway/internal/redact"
 	"sluice/gateway/internal/router"
 	"sluice/gateway/internal/usage"
 )
 
 // call carries one request through the pipeline and becomes its usage event.
 type call struct {
-	start  time.Time
-	key    *auth.Key
-	limits ratelimit.Limits
-	route  *router.Route
-	ev     usage.Event
+	start   time.Time
+	key     *auth.Key
+	limits  ratelimit.Limits
+	route   *router.Route
+	ev      usage.Event
+	session *redact.Session
 }
 
 func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
@@ -73,6 +75,18 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if st.Redactor != nil && key.RedactPII {
+		c.session = st.Redactor.Session()
+		req.System = c.session.Mask(req.System)
+		for i := range req.Messages {
+			req.Messages[i].Content = c.session.Mask(req.Messages[i].Content)
+		}
+		for kind, n := range c.session.Counts() {
+			s.Metrics.Redactions.WithLabelValues(string(kind)).Add(float64(n))
+			c.ev.Redactions += n
+		}
+	}
+
 	var cacheKey string
 	if s.Cache != nil && route.CacheTTL > 0 && !strings.EqualFold(r.Header.Get("X-Sluice-Cache"), "off") {
 		cacheKey = cache.Key(key.TenantID, route.Alias, req)
@@ -103,6 +117,9 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	if cacheKey != "" && cache.Cacheable(resp) {
 		s.store(cacheKey, resp, route.CacheTTL)
+	}
+	if c.session != nil {
+		resp.Text = c.session.Restore(resp.Text)
 	}
 	w.Header().Set("X-Sluice-Cache", cacheHeader(cacheKey, false))
 	w.Header().Set("X-Sluice-Cost-Micros", strconv.FormatInt(st.Config.Cost(c.ev.Model, resp.Usage.InputTokens, resp.Usage.OutputTokens), 10))
@@ -188,6 +205,9 @@ func (s *Server) noteResult(w http.ResponseWriter, c *call, res router.Result) {
 
 func (s *Server) serveCached(w http.ResponseWriter, c *call, req *core.Request, resp *core.Response, includeUsage bool) {
 	text := resp.Text
+	if c.session != nil {
+		text = c.session.Restore(text)
+	}
 	w.Header().Set("X-Sluice-Cache", "hit")
 	// A cache hit costs nothing upstream: no tokens charged, zero cost.
 	st := s.State()
@@ -291,6 +311,10 @@ func (s *Server) stream(w http.ResponseWriter, ctx context.Context, c *call, st 
 	defer upstream.Close()
 	w.Header().Set("X-Sluice-Cache", cacheHeader(cacheKey, false))
 	out := newSSE(w, c.ev.RequestID, c.route.Alias)
+	var restorer *redact.StreamRestorer
+	if c.session != nil && !c.session.Empty() {
+		restorer = c.session.Stream()
+	}
 	var full strings.Builder
 	first := true
 	for {
@@ -313,12 +337,23 @@ func (s *Server) stream(w http.ResponseWriter, ctx context.Context, c *call, st 
 		}
 		if ch.Text != "" {
 			full.WriteString(ch.Text)
-			if err := out.delta(ch.Text); err != nil {
-				s.finish(c, st, 499, core.Usage{}, "", "")
-				return
+			text := ch.Text
+			if restorer != nil {
+				text = restorer.Write(text)
+			}
+			if text != "" {
+				if err := out.delta(text); err != nil {
+					s.finish(c, st, 499, core.Usage{}, "", "")
+					return
+				}
 			}
 		}
 		if ch.Done {
+			if restorer != nil {
+				if rest := restorer.Flush(); rest != "" {
+					out.delta(rest)
+				}
+			}
 			out.end(ch.StopReason, ch.Usage, includeUsage)
 			resp := &core.Response{ID: c.ev.RequestID, Model: ch.Model, Text: full.String(), StopReason: ch.StopReason, Usage: ch.Usage}
 			if cacheKey != "" && cache.Cacheable(resp) {

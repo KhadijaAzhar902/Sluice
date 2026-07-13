@@ -52,3 +52,6 @@ limits:
 breaker:
   failure_threshold: 5
   cooldown: 30s
+
+redaction:
+  enabled: true              # applies to tenants with redact_pii on

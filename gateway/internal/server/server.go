@@ -1,5 +1,6 @@
 // Package server is the gateway's HTTP layer: an OpenAI-compatible chat completions
-// endpoint in front of the router.
+// endpoint in front of the router, with authentication, limits, redaction, caching,
+// usage events and metrics.
 package server
 
 import (
@@ -23,6 +24,7 @@ import (
 	"sluice/gateway/internal/metrics"
 	"sluice/gateway/internal/provider"
 	"sluice/gateway/internal/ratelimit"
+	"sluice/gateway/internal/redact"
 	"sluice/gateway/internal/router"
 	"sluice/gateway/internal/usage"
 )
@@ -30,11 +32,12 @@ import (
 // State is everything derived from the config file. It is swapped atomically when
 // the file changes.
 type State struct {
-	Config *config.Config
-	Router *router.Router
+	Config   *config.Config
+	Router   *router.Router
+	Redactor *redact.Redactor // nil when redaction is disabled
 }
 
-// BuildState constructs providers and routes from cfg.
+// BuildState constructs providers, routes and the redactor from cfg.
 func BuildState(cfg *config.Config, m *metrics.Registry) (*State, error) {
 	providers := map[string]core.Provider{}
 	for name, p := range cfg.Providers {
@@ -50,6 +53,11 @@ func BuildState(cfg *config.Config, m *metrics.Registry) (*State, error) {
 		return nil, err
 	}
 	st := &State{Config: cfg, Router: rt}
+	if cfg.Redaction.Enabled {
+		if st.Redactor, err = redact.New(cfg.Redaction.Kinds); err != nil {
+			return nil, err
+		}
+	}
 	return st, nil
 }
 
