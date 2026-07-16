@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	_ "net/http/pprof" // served only on SLUICE_DEBUG_LISTEN
 	"os"
 	"os/signal"
 	"strings"
@@ -139,6 +140,16 @@ func run() error {
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: cfg.Server.ReadHeaderTimeout,
 		IdleTimeout:       120 * time.Second,
+	}
+	if addr := os.Getenv("SLUICE_DEBUG_LISTEN"); addr != "" {
+		// pprof on a separate, private listener; never expose it publicly.
+		go func() {
+			log.Info("debug listener (pprof)", "addr", addr)
+			dbg := &http.Server{Addr: addr, Handler: http.DefaultServeMux, ReadHeaderTimeout: 10 * time.Second}
+			if err := dbg.ListenAndServe(); err != nil {
+				log.Error("debug listener stopped", "err", err)
+			}
+		}()
 	}
 	errc := make(chan error, 1)
 	go func() {
