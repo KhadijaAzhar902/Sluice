@@ -1,5 +1,7 @@
-# Example gateway configuration.
+# Gateway configuration used by docker-compose.yml. Changes are picked up within a few
+# seconds without a restart (routes, providers, prices, limits, redaction).
 listen: ":8080"
+# redis_url and database_url come from SLUICE_REDIS_URL / SLUICE_DATABASE_URL.
 
 providers:
   anthropic:
@@ -10,7 +12,7 @@ providers:
   mock:
     # The bundled fake upstream: no key, no cost. Used for demos and load tests.
     type: anthropic
-    base_url: http://localhost:9090
+    base_url: http://mock:9090
     api_key: mock
     timeout: 60s
     max_idle_conns: 1024

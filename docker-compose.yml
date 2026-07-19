@@ -1,0 +1,81 @@
+# Full Sluice stack: gateway, control plane, PostgreSQL, Redis and a mock upstream.
+#
+#   docker compose up -d --build
+#   gateway       http://localhost:8080   (OpenAI-compatible API)
+#   control plane http://localhost:8000   (dashboard, admin API at /docs)
+name: sluice
+
+x-control-env: &control-env
+  SLUICE_DATABASE_URL: postgresql+asyncpg://sluice:${POSTGRES_PASSWORD:-sluice}@postgres:5432/sluice
+  SLUICE_REDIS_URL: redis://redis:6379/0
+  SLUICE_ADMIN_TOKEN: ${SLUICE_ADMIN_TOKEN:-change-me}
+  SLUICE_GATEWAY_URL: http://gateway:8080
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: sluice
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sluice}
+      POSTGRES_DB: sluice
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sluice -d sluice"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  migrate:
+    build: ./control
+    image: sluice-control:local
+    command: ["alembic", "upgrade", "head"]
+    environment: *control-env
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  control:
+    image: sluice-control:local
+    environment: *control-env
+    ports: ["8000:8000"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    restart: unless-stopped
+
+  mock:
+    build: ./gateway
+    image: sluice-gateway:local
+    entrypoint: ["/usr/local/bin/mockllm"]
+    command: ["-addr", ":9090", "-ttft", "${MOCK_TTFT:-150ms}", "-token-rate", "${MOCK_TOKEN_RATE:-0}", "-words", "60"]
+    restart: unless-stopped
+
+  gateway:
+    image: sluice-gateway:local
+    command: ["-config", "/etc/sluice/sluice.yaml"]
+    environment:
+      SLUICE_REDIS_URL: redis://redis:6379/0
+      SLUICE_DATABASE_URL: postgres://sluice:${POSTGRES_PASSWORD:-sluice}@postgres:5432/sluice
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    volumes: ["./deploy/config:/etc/sluice:ro"]
+    ports: ["8080:8080"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+      mock: {condition: service_started}
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  redisdata:
