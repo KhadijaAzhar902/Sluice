@@ -58,3 +58,19 @@ jobs:
         working-directory: gateway
         env: {SLUICE_TEST_DATABASE_URL: "postgres://sluice:sluice@localhost:5432/sluice"}
         run: go test -count=1 -run Postgres -v ./internal/auth/
+
+  e2e:
+    runs-on: ubuntu-latest
+    needs: [gateway, control]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start the stack
+        run: docker compose up -d --build --wait postgres redis mock gateway control
+      - run: pip install httpx && python scripts/e2e.py
+      - name: Load test through the gateway (mock upstream)
+        run: |
+          KEY=$(curl -sf -X POST localhost:8000/api/tenants -H "Authorization: Bearer change-me" -H 'Content-Type: application/json' -d '{"name":"load","rpm":1000000}' | python -c 'import json,sys;print(json.load(sys.stdin)["id"])')
+          KEY=$(curl -sf -X POST localhost:8000/api/tenants/$KEY/keys -H "Authorization: Bearer change-me" -H 'Content-Type: application/json' -d '{"name":"load","rpm":1000000}' | python -c 'import json,sys;print(json.load(sys.stdin)["key"])')
+          docker compose run --rm --entrypoint /usr/local/bin/loadgen mock -url http://gateway:8080 -key "$KEY" -model mock -c 100 -d 20s
+      - if: failure()
+        run: docker compose logs --tail 200
