@@ -13,3 +13,4 @@ __pycache__/
 eval-results/
 # Local config and secrets
 .env
+deploy/k8s/base/secret.yaml

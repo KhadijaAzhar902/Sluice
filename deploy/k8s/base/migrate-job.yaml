@@ -1,0 +1,23 @@
+# Run before (or alongside) each rollout; Alembic upgrades are idempotent.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: sluice-migrate
+spec:
+  backoffLimit: 3
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: migrate
+          image: ghcr.io/OWNER/sluice-control:latest
+          command: ["alembic", "upgrade", "head"]
+          env:
+            - {name: SLUICE_DATABASE_URL, valueFrom: {secretKeyRef: {name: sluice-secrets, key: SLUICE_DATABASE_URL}}}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
