@@ -44,7 +44,7 @@ func (m *Local) Admit(_ context.Context, l Limits) (Decision, error) {
 		return Decision{Reason: TokenRate, RetryAfter: untilNextMinute(now)}, nil
 	}
 	rpm := max(l.RPM, 1)
-	interval := time.Minute / time.Duration(rpm)
+	interval := max(time.Minute/time.Duration(rpm), time.Nanosecond)
 	tolerance := interval * time.Duration(rpm)
 	tat := m.tat[l.KeyID]
 	if tat.Before(now) {
@@ -62,7 +62,7 @@ func (m *Local) Admit(_ context.Context, l Limits) (Decision, error) {
 			}
 		}
 	}
-	return Decision{Remaining: int(now.Add(tolerance).Sub(newTAT) / interval)}, nil
+	return Decision{Remaining: max(int(now.Add(tolerance).Sub(newTAT)/interval), 0)}, nil
 }
 
 // Charge implements Limiter.

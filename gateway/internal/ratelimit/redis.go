@@ -66,13 +66,15 @@ func (r *Redis) Admit(ctx context.Context, l Limits) (Decision, error) {
 	now := r.now()
 	g, t, s := keys(l, now)
 	rpm := max(l.RPM, 1)
-	interval := int64(time.Minute/time.Microsecond) / int64(rpm)
+	// At least 1µs: with a zero interval GCRA has no tolerance, and requests whose
+	// timestamps reach Redis slightly out of order would reject each other.
+	interval := max(int64(time.Minute/time.Microsecond)/int64(rpm), 1)
 	res, err := admitScript.Run(ctx, r.rdb, []string{g, t, s},
 		now.UnixMicro(), interval, rpm, l.TPM, l.BudgetMicros).Int64Slice()
 	if err != nil {
 		return Decision{}, err
 	}
-	d := Decision{Reason: Reason(res[0]), Remaining: int(res[2])}
+	d := Decision{Reason: Reason(res[0]), Remaining: max(int(res[2]), 0)}
 	switch d.Reason {
 	case RequestRate:
 		d.RetryAfter = time.Duration(res[1]) * time.Millisecond

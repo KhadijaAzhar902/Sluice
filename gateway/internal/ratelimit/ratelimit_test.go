@@ -96,3 +96,20 @@ func TestRedisSpent(t *testing.T) {
 		t.Fatalf("spent = %d, %v", got, err)
 	}
 }
+
+func TestVeryHighRateToleratesOutOfOrderTimestamps(t *testing.T) {
+	// Concurrent requests read the clock before their script runs, so Redis can see
+	// a later timestamp first. Found by load testing with a 100M requests/min key.
+	for name, l := range limiters(t) {
+		base := time.Date(2030, 4, 10, 12, 0, 0, 0, time.UTC)
+		lim := Limits{KeyID: "k", TenantID: "t", RPM: 100_000_000}
+		for i, offset := range []time.Duration{5 * time.Microsecond, 1 * time.Microsecond, 3 * time.Microsecond, 0} {
+			now := base.Add(offset)
+			l.setNow(func() time.Time { return now })
+			d, err := l.Admit(context.Background(), lim)
+			if err != nil || !d.Allowed() || d.Remaining < 0 {
+				t.Fatalf("%s: request %d refused or bad remaining: %+v %v", name, i, d, err)
+			}
+		}
+	}
+}
