@@ -112,6 +112,9 @@ func one(ctx context.Context, c *http.Client, url, key, model, prompt string, ma
 		}
 	}
 	r.latency = time.Since(start)
+	if sc.Err() != nil && ctx.Err() != nil {
+		return result{err: true, status: -1} // stream cut off by the end of the test
+	}
 	r.err = sc.Err() != nil
 	return r
 }
