@@ -70,64 +70,96 @@ def _insert(session: AsyncSession, table: Any) -> Any:
     return (postgresql if dialect(session) == "postgresql" else sqlite).insert(table)
 
 
+# Rows per INSERT: 19 columns each keeps a statement well under the 32767-parameter
+# limit of PostgreSQL and SQLite.
+_CHUNK = 1000
+_ROLLUP_KEY = ("hour", "tenant_id", "key_id", "route", "model")
+_ROLLUP_SUMS = (
+    "requests",
+    "errors",
+    "cache_hits",
+    "failovers",
+    "input_tokens",
+    "output_tokens",
+    "cost_micros",
+    "latency_ms_sum",
+)
+
+
 async def ingest(session: AsyncSession, events: Sequence[Event]) -> int:
     """Store events and add them to the hourly rollups. Events already stored (a
     redelivery after a crash) are skipped, so ingestion is idempotent. Returns the
-    number of new events."""
-    if not events:
-        return 0
+    number of new events.
+
+    Each chunk is one multi-row insert plus one upsert of the rollups it touched, so the
+    cost per batch does not grow with the number of events."""
+    unique = list({ev.request_id: ev for ev in events}.values())
     new = 0
-    for ev in events:
+    for i in range(0, len(unique), _CHUNK):
+        chunk = unique[i : i + _CHUNK]
         stmt = (
             _insert(session, RequestLog)
-            .values(
-                request_id=ev.request_id,
-                ts=ev.ts,
-                tenant_id=ev.tenant_id,
-                key_id=ev.key_id,
-                route=ev.route,
-                provider=ev.provider,
-                model=ev.model,
-                status=ev.status,
-                error=ev.error,
-                stream=ev.stream,
-                cache_hit=ev.cache_hit,
-                input_tokens=ev.input_tokens,
-                output_tokens=ev.output_tokens,
-                cost_micros=ev.cost_micros,
-                latency_ms=ev.latency_ms,
-                ttft_ms=ev.ttft_ms,
-                failovers=ev.failovers,
-                stop_reason=ev.stop_reason,
-                redactions=ev.redactions,
-            )
             .on_conflict_do_nothing(index_elements=["request_id"])
             .returning(RequestLog.request_id)
         )
-        if (await session.execute(stmt)).scalar_one_or_none() is None:
-            continue
-        new += 1
-        hour = ev.ts.replace(minute=0, second=0, microsecond=0)
-        values = {
-            "requests": 1,
-            "errors": int(ev.status >= 400),
-            "cache_hits": int(ev.cache_hit),
-            "failovers": ev.failovers,
-            "input_tokens": ev.input_tokens,
-            "output_tokens": ev.output_tokens,
-            "cost_micros": ev.cost_micros,
-            "latency_ms_sum": ev.latency_ms,
-        }
-        up = _insert(session, UsageHourly).values(
-            hour=hour, tenant_id=ev.tenant_id, key_id=ev.key_id, route=ev.route, model=ev.model, **values
-        )
-        up = up.on_conflict_do_update(
-            index_elements=["hour", "tenant_id", "key_id", "route", "model"],
-            set_={k: getattr(UsageHourly, k) + getattr(up.excluded, k) for k in values},
-        )
-        await session.execute(up)
+        stored = set((await session.execute(stmt, [_log_row(ev) for ev in chunk])).scalars())
+        fresh = [ev for ev in chunk if ev.request_id in stored]
+        new += len(fresh)
+        rollups = _rollups(fresh)
+        if rollups:
+            up = _insert(session, UsageHourly)
+            up = up.on_conflict_do_update(
+                index_elements=list(_ROLLUP_KEY),
+                set_={k: getattr(UsageHourly, k) + getattr(up.excluded, k) for k in _ROLLUP_SUMS},
+            )
+            await session.execute(up, rollups)
     await session.commit()
     return new
+
+
+def _log_row(ev: Event) -> dict[str, Any]:
+    return {
+        "request_id": ev.request_id,
+        "ts": ev.ts,
+        "tenant_id": ev.tenant_id,
+        "key_id": ev.key_id,
+        "route": ev.route,
+        "provider": ev.provider,
+        "model": ev.model,
+        "status": ev.status,
+        "error": ev.error,
+        "stream": ev.stream,
+        "cache_hit": ev.cache_hit,
+        "input_tokens": ev.input_tokens,
+        "output_tokens": ev.output_tokens,
+        "cost_micros": ev.cost_micros,
+        "latency_ms": ev.latency_ms,
+        "ttft_ms": ev.ttft_ms,
+        "failovers": ev.failovers,
+        "stop_reason": ev.stop_reason,
+        "redactions": ev.redactions,
+    }
+
+
+def _rollups(events: Sequence[Event]) -> list[dict[str, Any]]:
+    """Sum events per rollup row. Rows come back in key order, so concurrent consumers
+    lock them in the same order and cannot deadlock each other."""
+    sums: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for ev in events:
+        hour = ev.ts.replace(minute=0, second=0, microsecond=0)
+        key = (hour, ev.tenant_id, ev.key_id, ev.route, ev.model)
+        if key not in sums:
+            sums[key] = {**dict(zip(_ROLLUP_KEY, key, strict=True)), **dict.fromkeys(_ROLLUP_SUMS, 0)}
+        row = sums[key]
+        row["requests"] += 1
+        row["errors"] += int(ev.status >= 400)
+        row["cache_hits"] += int(ev.cache_hit)
+        row["failovers"] += ev.failovers
+        row["input_tokens"] += ev.input_tokens
+        row["output_tokens"] += ev.output_tokens
+        row["cost_micros"] += ev.cost_micros
+        row["latency_ms_sum"] += ev.latency_ms
+    return [sums[k] for k in sorted(sums)]
 
 
 async def purge(session: AsyncSession, older_than_days: int) -> int:

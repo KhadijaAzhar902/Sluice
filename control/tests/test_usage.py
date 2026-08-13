@@ -43,6 +43,20 @@ async def test_ingest_is_idempotent_and_rolls_up():
     assert sonnet["errors"] == 1
 
 
+async def test_ingest_large_mixed_batch():
+    # More events than one insert chunk, a duplicate inside the batch, some already
+    # stored, and several rollup rows: every event must be counted exactly once.
+    evs = [event(i, key_id=f"k{i % 3}") for i in range(2500)]
+    evs.append(event(7, key_id="k1"))
+    parsed = [usage.Event.parse(json.dumps(e)) for e in evs]
+    async with db.sessions()() as s:
+        assert await usage.ingest(s, parsed[:100]) == 100
+        assert await usage.ingest(s, parsed) == 2400
+        rows = await usage.summary(s, datetime.now(UTC) - timedelta(hours=1), "key")
+    assert sorted(r["requests"] for r in rows) == [833, 833, 834]
+    assert sum(r["input_tokens"] for r in rows) == 250_000
+
+
 async def test_latency_percentiles_ignore_errors_and_cache_hits():
     evs = [event(i, latency_ms=(i + 1) * 10) for i in range(100)]
     evs.append(event(200, latency_ms=99999, status=500))
