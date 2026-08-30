@@ -1,6 +1,6 @@
 [project]
 name = "sluice-control"
-version = "0.1.0"
+version = "1.0.0"
 description = "Control plane for the Sluice LLM gateway: tenants, API keys, budgets, usage analytics and evaluations."
 readme = "README.md"
 license = "MIT"
